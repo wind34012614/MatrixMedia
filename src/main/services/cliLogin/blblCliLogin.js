@@ -1,5 +1,9 @@
 "use strict";
 
+import crypto from "crypto";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { BrowserWindow, app, nativeImage, session as electronSession } from "electron";
 import pie from "puppeteer-in-electron";
 import puppeteerCore from "puppeteer-core";
@@ -94,6 +98,33 @@ export async function restoreBilibiliCookies(ses, backupCookies) {
     }
   }
   return restored;
+}
+
+export function getBackupFilePath(partition, baseDir = os.tmpdir()) {
+  const hash = crypto.createHash("sha256").update(String(partition || "")).digest("hex").slice(0, 16);
+  return path.join(baseDir, `matrixmedia-blbl-backup-${hash}.json`);
+}
+
+export function writeCookieBackupFile(backupPath, cookies) {
+  if (!backupPath) return false;
+  const dir = path.dirname(backupPath);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(backupPath, JSON.stringify({ version: 1, cookies: Array.isArray(cookies) ? cookies : [] }), { mode: 0o600 });
+  return true;
+}
+
+export function readCookieBackupFile(backupPath) {
+  if (!backupPath || !fs.existsSync(backupPath)) return null;
+  const parsed = JSON.parse(fs.readFileSync(backupPath, "utf8"));
+  return Array.isArray(parsed && parsed.cookies) ? parsed.cookies : null;
+}
+
+export function removeCookieBackupFile(backupPath) {
+  try {
+    if (backupPath && fs.existsSync(backupPath)) fs.unlinkSync(backupPath);
+  } catch (_) {
+    // ignore cleanup error
+  }
 }
 
 const BILIBILI_QR_CAPTURE_SCRIPT = `(function () {
@@ -247,6 +278,7 @@ export async function runBilibiliCliLogin({
   const part = normalizeBilibiliPartition(partition);
 
   let backupCookies = [];
+  let backupFilePath = null;
   let forceCleared = !force;
   if (!force && await hasBilibiliSession(part)) {
     console.log("哔哩哔哩：当前 partition 已存在登录 Cookie（SESSDATA + DedeUserID），无需再次登录。");
@@ -275,6 +307,8 @@ export async function runBilibiliCliLogin({
     let piePage = null;
     /** @type {import("electron").BrowserWindow | null} */
     let win = null;
+    let onSignalInt = null;
+    let onSignalTerm = null;
 
     const finish = async (code, opts = {}) => {
       if (settled) return;
@@ -283,25 +317,66 @@ export async function runBilibiliCliLogin({
       if (qrTimer) clearInterval(qrTimer);
       if (deadlineTimer) clearTimeout(deadlineTimer);
 
-      if (code === 0) {
-        try {
-          const ses = electronSession.fromPartition(part);
-          await ses.cookies.flushStore();
-          ses.flushStorageData();
-        } catch (_) {
-          // 忽略
+      let finalCode = code;
+      let finalLog = opts.log;
+      let finalClearTerminal = Boolean(opts.clearTerminal);
+
+      const attemptRollback = async () => {
+        const cookiesToRestore =
+          backupCookies.length > 0
+            ? backupCookies
+            : (readCookieBackupFile(backupFilePath) || []);
+        if (!forceCleared || cookiesToRestore.length === 0) {
+          return true;
         }
-      } else if (forceCleared && backupCookies.length > 0) {
         try {
           const ses = electronSession.fromPartition(part);
-          const restored = await restoreBilibiliCookies(ses, backupCookies);
-          if (restored < backupCookies.length) {
+          const restored = await restoreBilibiliCookies(ses, cookiesToRestore);
+          if (restored < cookiesToRestore.length) {
             console.error(
-              `警告: 仅恢复了 ${restored}/${backupCookies.length} 条旧 B站 Cookie，请检查会话状态。`
+              `警告: 仅恢复了 ${restored}/${cookiesToRestore.length} 条旧 B站 Cookie，请检查会话状态。`
             );
+            return false;
           }
+          removeCookieBackupFile(backupFilePath);
+          backupFilePath = null;
+          return true;
         } catch (e) {
           console.error("恢复旧 B站 Cookie 失败:", (e && e.message) || String(e));
+          return false;
+        }
+      };
+
+      if (finalCode === 0) {
+        try {
+          const ses = electronSession.fromPartition(part);
+          if (ses && ses.cookies && typeof ses.cookies.flushStore === "function") {
+            await ses.cookies.flushStore();
+          }
+          if (ses && typeof ses.flushStorageData === "function") {
+            await ses.flushStorageData();
+          }
+          const persisted = await hasBilibiliSession(part);
+          if (!persisted) {
+            throw new Error("POST_FLUSH_SESSION_MISSING: flush 后未检测到 SESSDATA + DedeUserID");
+          }
+          removeCookieBackupFile(backupFilePath);
+          backupFilePath = null;
+        } catch (e) {
+          const reason = (e && e.message) || String(e);
+          console.error("哔哩哔哩登录状态持久化失败，拒绝返回成功:", reason);
+          const rolledBack = await attemptRollback();
+          if (!rolledBack && backupFilePath) {
+            console.error("旧会话磁盘备份已保留用于人工/后续恢复:", backupFilePath);
+          }
+          finalCode = 1;
+          finalLog = null;
+          finalClearTerminal = false;
+        }
+      } else if (force) {
+        const rolledBack = await attemptRollback();
+        if (!rolledBack && backupFilePath) {
+          console.error("旧会话磁盘备份已保留用于人工/后续恢复:", backupFilePath);
         }
       }
 
@@ -323,13 +398,15 @@ export async function runBilibiliCliLogin({
         // 忽略关窗异常
       }
       win = null;
-      if (opts.clearTerminal && useTerminalQr && process.stdout.isTTY) {
+      if (typeof onSignalInt === "function") process.removeListener("SIGINT", onSignalInt);
+      if (typeof onSignalTerm === "function") process.removeListener("SIGTERM", onSignalTerm);
+      if (finalClearTerminal && useTerminalQr && process.stdout.isTTY) {
         clearTerminalScreen();
       }
-      if (opts.log) {
-        console.log(opts.log);
+      if (finalLog) {
+        console.log(finalLog);
       }
-      resolve(code);
+      resolve(finalCode);
     };
 
     (async () => {
@@ -392,6 +469,24 @@ export async function runBilibiliCliLogin({
         try {
           const ses = electronSession.fromPartition(part);
           backupCookies = await snapshotBilibiliCookies(ses);
+          if (backupCookies.length > 0) {
+            const baseDir =
+              app && typeof app.getPath === "function"
+                ? path.join(app.getPath("userData"), "cli-login-backups")
+                : os.tmpdir();
+            backupFilePath = getBackupFilePath(part, baseDir);
+            writeCookieBackupFile(backupFilePath, backupCookies);
+          }
+          onSignalInt = () => {
+            console.error("收到中断信号 (SIGINT)，正在恢复旧 B站会话...");
+            finish(130, {});
+          };
+          onSignalTerm = () => {
+            console.error("收到终止信号 (SIGTERM)，正在恢复旧 B站会话...");
+            finish(143, {});
+          };
+          process.once("SIGINT", onSignalInt);
+          process.once("SIGTERM", onSignalTerm);
           await ses.clearStorageData({ storages: ["cookies"] });
           // clearStorageData 成功后立即置真，确保后续 flushStore 抛错时失败出口仍能恢复旧会话
           forceCleared = true;
