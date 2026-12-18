@@ -428,6 +428,11 @@
       "name": "xhs-collection",
       "file": "scripts/test-xhs-collection.js",
       "description": "小红书视频合集匹配、回读校验与 CLI/HTTP 参数透传回归测试（#84）"
+    },
+    {
+      "name": "blbl-cli-login",
+      "file": "scripts/test-blbl-cli-login.mjs",
+      "description": "B站 CLI 登录：前置校验、整分区备份回滚、磁盘备份与持久化失败拒返回成功"
     }
   ]
 }
