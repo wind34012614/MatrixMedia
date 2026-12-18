@@ -433,6 +433,11 @@
       "name": "probe-douyin-note-metrics",
       "file": "scripts/test-probe-douyin-note-metrics.mjs",
       "description": "抖音图文指标探针：真实账号记录校验、userData 绑定与固定脱敏报告"
+     },
+     {
+      "name": "sph-auth-probe-3state",
+      "file": "scripts/test-sph-auth-probe-3state.mjs",
+      "description": "视频号鉴权三态探测：隔离 5xx/429/408 与非登录二维码维护页"
     }
   ]
 }
