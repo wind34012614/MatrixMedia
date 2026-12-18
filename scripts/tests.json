@@ -428,6 +428,11 @@
       "name": "xhs-collection",
       "file": "scripts/test-xhs-collection.js",
       "description": "小红书视频合集匹配、回读校验与 CLI/HTTP 参数透传回归测试（#84）"
+    },
+    {
+      "name": "sph-auth-probe-3state",
+      "file": "scripts/test-sph-auth-probe-3state.mjs",
+      "description": "视频号鉴权三态探测：隔离 5xx/429/408 与非登录二维码维护页"
     }
   ]
 }
