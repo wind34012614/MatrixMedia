@@ -38,13 +38,15 @@ try {
     assert.equal(r.errCode, code);
   }
 
-  // 3) expired on confirmed login HTML (200 with login signal, 401/403 HTML)
+  // 3) expired ONLY on confirmed login-page HTML structure / explicit phrase
   assert.equal(mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html; charset=utf-8", raw: "<!DOCTYPE html><html><title>微信登录</title></html>" }).state, "expired");
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 401, contentType: "text/html", raw: "<!DOCTYPE html><html>unauthorized</html>" }).state, "expired");
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 403, contentType: "text/html", raw: "<!DOCTYPE html><html>forbidden</html>" }).state, "expired");
+  assert.equal(mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html", raw: '<!DOCTYPE html><html><div class="login-box">扫码登录</div></html>' }).state, "expired");
 
-  // 4) unknown on ambiguous 200 HTML (no clear login signal)
+  // 4) unknown on non-login 401/403 HTML AND 200 HTML with generic "login" wording or maintenance text
+  assert.equal(mod.classifySphHttpResponse({ statusCode: 401, contentType: "text/html", raw: "<!DOCTYPE html><html>unauthorized</html>" }).state, "unknown");
+  assert.equal(mod.classifySphHttpResponse({ statusCode: 403, contentType: "text/html", raw: "<!DOCTYPE html><html><body>Access denied by risk control</body></html>" }).state, "unknown");
   assert.equal(mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html; charset=utf-8", raw: "<!DOCTYPE html><html><body>Service maintenance</body></html>" }).state, "unknown");
+  assert.equal(mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html; charset=utf-8", raw: "<!DOCTYPE html><html><footer>contact login support</footer></html>" }).state, "unknown");
 
   // 5) unknown on ALL 5xx (502/503/504 HTML AND 5xx JSON, even if JSON looks like 0 or 300330!)
   for (const gw of [502, 503, 504]) {
