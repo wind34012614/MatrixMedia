@@ -3,14 +3,11 @@
 /**
  * 抖音图文单作品详情页深度指标只读探针（Issue #4）。
  *
- * 用法（需在已安装 Electron 依赖的运行环境中执行）：
- *   electron scripts/probe-douyin-note-metrics.js --phone <账号分组> --work-id <19位字符串ID> [--wait-ms 12000]
- *   或：electron scripts/probe-douyin-note-metrics.js --partition <persist:...> --work-id <19位字符串ID>
- *
- * 安全与数据口径约束（严格遵守 Issue #4）：
+ * 安全与数据口径约束：
  * - 只读嗅探页面自身响应，不发起写操作、不编辑作品、不读取/输出 Cookie、Token、Authorization 或完整响应体。
- * - workId 全程保持十进制字符串，禁止转 Number（避免 19 位 ID JS 精度丢失）。
- * - API 路径仅保留 pathname（剥离所有 query/hash 参数与签名）。
+ * - 若账号/数据目录/partition 无法通过 MatrixMedia 标准规则校验，立即 fail-closed（退出非 0），绝不拼接伪造 fallback partition。
+ * - 日志与输出严格脱敏：不打印原始 19 位 workId、partition 名、账号名或动态 URL/文件路径。
+ * - 明确分离 candidateFields（未校验候选键）与 verifiedMetrics（未核验前恒为 null）。
  * - 目标指标缺失一律保持 null，绝不补 0；绝不用 avg_play_duration 等无关字段替代「平均浏览图片数」。
  */
 
@@ -45,18 +42,21 @@ const EXCLUDED_KEY_PATTERN = /avg_play_duration|play_duration|cookie|token|secre
 function validateWorkId(raw) {
   const s = String(raw == null ? "" : raw).trim();
   if (!/^\d+$/.test(s)) {
-    throw new Error("work-id 必须为纯数字十进制字符串（禁止传数值型或空值）");
+    throw new Error("INVALID_WORK_ID: work-id must be a decimal numeric string");
   }
   return s;
 }
 
 function sanitizePathname(rawUrl) {
+  let pathname = "/";
   try {
-    return new URL(String(rawUrl || ""), "https://creator.douyin.com").pathname;
+    pathname = new URL(String(rawUrl || ""), "https://creator.douyin.com").pathname;
   } catch (_) {
     const clean = String(rawUrl || "").split("?")[0].split("#")[0];
-    return clean.startsWith("/") ? clean : "/" + clean;
+    pathname = clean.startsWith("/") ? clean : "/" + clean;
   }
+  // 脱敏动态数字 ID（例如 19 位作品 ID / 用户 ID），避免出现在输出日志中
+  return pathname.replace(/\/\d{6,}(?=\/|$)/g, "/:id");
 }
 
 function formatIsoWithTimezone(date = new Date()) {
@@ -121,7 +121,7 @@ function scanCandidateMetrics(apiPath, jsonBody, maxDepth = 6) {
   return matches;
 }
 
-function buildSanitizedReport({ workId, partition, observedAt, sniffedResponses }) {
+function buildSanitizedReport({ workId, partitionVerified = false, observedAt, sniffedResponses }) {
   const safeWorkId = validateWorkId(workId);
   const pathSet = new Set();
   const matchedKeys = [];
@@ -135,7 +135,16 @@ function buildSanitizedReport({ workId, partition, observedAt, sniffedResponses 
     }
   }
 
-  const candidateMetrics = {
+  const candidateFields = {
+    avgImagesViewed: null,
+    swipeAwayRate: null,
+    captionExpandRate: null,
+    coverClickRate: null,
+    completionReadRate: null,
+  };
+
+  // 未经源端人工/实测核验前，verifiedMetrics 恒保持 null，绝不补 0 或混入候选键
+  const verifiedMetrics = {
     avgImagesViewed: null,
     swipeAwayRate: null,
     captionExpandRate: null,
@@ -144,8 +153,8 @@ function buildSanitizedReport({ workId, partition, observedAt, sniffedResponses 
   };
 
   for (const m of matchedKeys) {
-    if (candidateMetrics[m.metricId] === null) {
-      candidateMetrics[m.metricId] = {
+    if (candidateFields[m.metricId] === null) {
+      candidateFields[m.metricId] = {
         label: m.label,
         foundKey: m.key,
         apiPath: m.apiPath,
@@ -156,18 +165,21 @@ function buildSanitizedReport({ workId, partition, observedAt, sniffedResponses 
   }
 
   return {
-    schema: "douyin-note-metrics-probe/v1",
+    schema: "douyin-note-metrics-probe/v2",
     readOnly: true,
-    workId: safeWorkId,
-    sourceUrlPath: `/creator-micro/work-management/work-detail/${safeWorkId}`,
-    partitionLabel: partition ? String(partition).slice(0, 64) : "",
+    workIdPresent: true,
+    workIdLength: safeWorkId.length,
+    sourceUrlTemplate: "/creator-micro/work-management/work-detail/:workId",
+    partitionVerified: Boolean(partitionVerified),
     observedAt: observedAt || formatIsoWithTimezone(new Date()),
     matchedApiPaths: Array.from(pathSet).sort(),
-    candidateMetrics,
-    matchedKeys,
+    candidateFields,
+    verifiedMetrics,
+    matchedKeyCount: matchedKeys.length,
     notes: [
-      "仅记录脱敏元数据（API pathname、候选键名与类型）；不含 Cookie、Token、请求头、完整响应体或个人数据。",
-      "缺失指标保持 null（绝不补 0）；avg_play_duration 已显式排除。",
+      "严格脱敏：不输出原始 workId、partition 名、账号名、动态路径、Cookie、Token、请求头或完整响应体。",
+      "candidateFields 为未校验候选键，verifiedMetrics 在源端核验前恒保持 null；缺失指标绝不补 0。",
+      "视频播放时长等非图文指标已显式排除。",
     ],
   };
 }
@@ -184,17 +196,38 @@ function parseArgs(argv) {
   return args;
 }
 
-function resolvePartitionFromArgs(args) {
-  if (args.partition) return args.partition;
-  if (!args.phone) {
-    throw new Error("请提供 --phone <账号分组> 或 --partition <persist:...>");
+/**
+ * 严格遵循 MatrixMedia 账号 partition 解析规则；无法校验时立即 fail-closed 抛错，
+ * 绝不拼接伪造 fallback partition。
+ */
+function resolvePartitionFromArgs(args, resolver = null) {
+  if (args && args.partition) {
+    const rawPart = String(args.partition).trim();
+    if (!/^persist:[^/\\\s]+抖音$/.test(rawPart)) {
+      throw new Error("UNVERIFIED_PARTITION: partition must match persist:<account>抖音");
+    }
+    return rawPart;
   }
-  try {
-    const { resolveTaskPartition } = require("../src/main/services/accountLookup.js");
-    return resolveTaskPartition({ phone: args.phone, pt: "抖音" });
-  } catch (_) {
-    return `persist:${args.phone}抖音`;
+  if (!args || !args.phone || !String(args.phone).trim()) {
+    throw new Error("MISSING_ACCOUNT_SELECTOR: provide --phone or verified --partition");
   }
+  let resolveFn = resolver;
+  if (!resolveFn) {
+    try {
+      const mod = require("../src/main/services/accountLookup.js");
+      resolveFn = mod && mod.resolveTaskPartition;
+    } catch (_) {
+      throw new Error("PARTITION_RESOLVER_UNAVAILABLE: cannot load accountLookup.resolveTaskPartition");
+    }
+  }
+  if (typeof resolveFn !== "function") {
+    throw new Error("PARTITION_RESOLVER_UNAVAILABLE: resolveTaskPartition is not a function");
+  }
+  const resolved = String(resolveFn({ phone: String(args.phone).trim(), pt: "抖音" }) || "").trim();
+  if (!resolved || !/^persist:[^/\\\s]+抖音$/.test(resolved)) {
+    throw new Error("UNVERIFIED_ACCOUNT_PARTITION: account could not be verified");
+  }
+  return resolved;
 }
 
 async function runElectronProbe(args) {
@@ -226,7 +259,7 @@ async function runElectronProbe(args) {
     await new Promise((r) => setTimeout(r, args.waitMs));
     const finalPath = sanitizePathname(win.webContents.getURL());
     if (/login|passport/i.test(finalPath)) {
-      throw new Error("LOGIN_REQUIRED: 当前分区未登录或会话已过期");
+      throw new Error("LOGIN_REQUIRED: session not authenticated");
     }
     const rawSniffed = await win.webContents.executeJavaScript(
       "(window.__mmSniffed || []).map(x => ({ url: x && x.url, json: x && x.json }))",
@@ -234,7 +267,7 @@ async function runElectronProbe(args) {
     );
     const report = buildSanitizedReport({
       workId,
-      partition,
+      partitionVerified: true,
       observedAt: formatIsoWithTimezone(new Date()),
       sniffedResponses: rawSniffed,
     });
@@ -252,16 +285,20 @@ async function runElectronProbe(args) {
 if (require.main === module) {
   const args = parseArgs(process.argv.slice(2));
   runElectronProbe(args).catch((err) => {
-    console.error(JSON.stringify({ success: false, error: (err && err.message) || String(err) }));
+    const msg = String((err && err.message) || "PROBE_FAILED");
+    const code = /^[A-Z0-9_]+:/.test(msg) ? msg.split(":")[0] : "PROBE_FAILED";
+    console.error(JSON.stringify({ success: false, code }));
     process.exit(1);
   });
 }
 
 module.exports = {
   TARGET_METRIC_KEYS,
+  EXCLUDED_KEY_PATTERN,
   validateWorkId,
   sanitizePathname,
   formatIsoWithTimezone,
   scanCandidateMetrics,
   buildSanitizedReport,
+  resolvePartitionFromArgs,
 };
