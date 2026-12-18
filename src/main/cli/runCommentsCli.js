@@ -195,9 +195,10 @@ export async function runCommentsCli({
           String(c.workTitle || "").includes(workStr)
       );
     }
+    const requestFailed = Boolean(data.extra && data.extra.request_failed);
     const targetNotMatched = Boolean(
       (data.extra && data.extra.target_not_matched) ||
-      (workStr && comments.length === 0 && data.extra && data.extra.targetMode === "title")
+      (!requestFailed && workStr && comments.length === 0 && data.extra && data.extra.targetMode === "title")
     );
     const payload = {
       group: phone,
@@ -208,6 +209,25 @@ export async function runCommentsCli({
       comments,
       extra: data.extra,
     };
+    // 请求失败（如 post_list 命中后 comment_list 返回非零 errCode）绝不按空结果覆盖已有有效缓存
+    if (requestFailed) {
+      const errCode = data.extra && data.extra.failed_err_code != null ? data.extra.failed_err_code : "";
+      const errMsg = (data.extra && data.extra.failed_err_msg) || "";
+      const message = `评论接口请求失败${errCode !== "" ? ` (errCode=${errCode})` : ""}${errMsg ? `: ${errMsg}` : ""}`;
+      store.writeMeta(phone, platform, {
+        lastAttemptAt: Date.now(),
+        lastError: message,
+      });
+      print({
+        success: false,
+        action: "list",
+        ms: Date.now() - startedAt,
+        code: "REQUEST_FAILED",
+        error: message,
+        ...payload,
+      });
+      return 1;
+    }
     // 失配/未命中目标作品时绝不覆盖已有有效缓存
     if (targetNotMatched) {
       const message = `未匹配到目标作品: ${workStr}`;
