@@ -433,6 +433,11 @@
       "name": "datastats-safe-json",
       "file": "scripts/test-datastats-safe-json.mjs",
       "description": "dataStats 安全 JSON 解析：区分 5xx/429/非登录二维码维护页与明确登录页"
+     },
+     {
+      "name": "sph-auth-probe-3state",
+      "file": "scripts/test-sph-auth-probe-3state.mjs",
+      "description": "视频号鉴权三态探测：隔离 5xx/429/408 与非登录二维码维护页"
     }
   ]
 }
