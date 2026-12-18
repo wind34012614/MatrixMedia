@@ -428,6 +428,11 @@
       "name": "xhs-collection",
       "file": "scripts/test-xhs-collection.js",
       "description": "小红书视频合集匹配、回读校验与 CLI/HTTP 参数透传回归测试（#84）"
+    },
+    {
+      "name": "probe-douyin-note-metrics",
+      "file": "scripts/test-probe-douyin-note-metrics.mjs",
+      "description": "抖音图文指标探针：真实账号记录校验、userData 绑定与固定脱敏报告"
     }
   ]
 }
