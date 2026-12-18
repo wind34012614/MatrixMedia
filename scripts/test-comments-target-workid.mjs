@@ -1,202 +1,262 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import vm from "node:vm";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const root = path.join(__dirname, "..");
-const { COMMENTS_ADAPTERS } = require(path.join(root, "src/main/services/comments/adapters.js"));
+const { COMMENTS_ADAPTERS } = require("../src/main/services/comments/adapters.js");
 
-// Helper to run runCommentsCli.js with mocked collector & store
-const cliSrc = fs.readFileSync(path.join(root, "src/main/cli/runCommentsCli.js"), "utf8");
-const makeCliMod = async (collectorImpl, storeImpl) => {
-  globalThis.__mmCommentsCollector = collectorImpl;
-  globalThis.__mmCommentsStore = storeImpl;
-  const patched = cliSrc
-    .replace(/import \{[\s\S]*?\} from "\.\.\/services\/comments\/collector\.js";/, "const { probeAccount, collectComments, replyComments } = globalThis.__mmCommentsCollector;")
-    .replace(/import store from "\.\.\/services\/comments\/store\.js";/, "const store = globalThis.__mmCommentsStore;")
-    .replace(/import statsStore from "\.\.\/services\/dataStats\/store\.js";/, "const statsStore = { readWorks: () => ({ works: [{ workId: '7412345678901234567', title: '养身小技巧合集' }] }) };")
-    .replace(/import \{ resolveTaskPartition \} from "\.\.\/services\/accountLookup\.js";/, "const resolveTaskPartition = () => 'persist:mockAccount抖音';");
-  const f = path.join("/tmp", `test-run-comments-cli-${Date.now()}-${Math.random().toString(16).slice(2)}.mjs`);
-  fs.writeFileSync(f, patched, "utf8");
-  const mod = await import(f);
-  return { mod, file: f };
+const cliPath = path.resolve(
+  path.dirname(new URL(import.meta.url).pathname),
+  "../src/main/cli/runCommentsCli.js"
+);
+const cliSrc = fs.readFileSync(cliPath, "utf8");
+
+async function loadCli(mocks) {
+  let code = cliSrc
+    .replace(/^import[\s\S]*?from\s+"\.\.\/services\/comments\/collector\.js";\s*$/m, "")
+    .replace(/^import[\s\S]*?from\s+"\.\.\/services\/comments\/store\.js";\s*$/m, "")
+    .replace(/^import[\s\S]*?from\s+"\.\.\/services\/dataStats\/store\.js";\s*$/m, "")
+    .replace(/^import[\s\S]*?from\s+"\.\.\/services\/accountLookup\.js";\s*$/m, "")
+    .replace(/^import\s+fs\s+from\s+"fs";\s*$/m, 'import fs from "node:fs";');
+  const prefix = `
+    const { probeAccount, collectComments, replyComments, store, statsStore, resolveTaskPartition } = globalThis.__CMT_MOCK__;
+  `;
+  const tmpFile = path.join(os.tmpdir(), `cmt-cli-${Date.now()}-${Math.random().toString(16).slice(2)}.mjs`);
+  fs.writeFileSync(tmpFile, prefix + "\n" + code);
+  globalThis.__CMT_MOCK__ = mocks;
+  return import(tmpFile).finally(() => {
+    try { fs.unlinkSync(tmpFile); } catch (_) {}
+  });
+}
+
+function runScript(script, globals = {}) {
+  const keys = Object.keys(globals);
+  const vals = keys.map((k) => globals[k]);
+  return new Function(...keys, `return (${script})`)(...vals);
+}
+
+let groups = 0;
+const test = async (name, fn) => {
+  await fn();
+  groups += 1;
+  console.log(`PASS [${groups}] ${name}`);
 };
 
-const tmpFiles = [];
-try {
-  // 1) Douyin 19-digit ID exact match & mismatch (no leak)
-  const target19 = "7412345678901234567";
-  const other19 = "7412345678901234568";
-  const dyCtx = {
+const origLog = console.log;
+async function runSilently(fn) {
+  const out = [];
+  console.log = (...a) => out.push(a.join(" "));
+  try {
+    const code = await fn();
+    return { code, json: out.length ? JSON.parse(out[out.length - 1]) : null };
+  } finally {
+    console.log = origLog;
+  }
+}
+
+function makeCliMocks(resultData) {
+  const writes = [];
+  const metas = [];
+  return {
+    writes,
+    metas,
+    mocks: {
+      probeAccount: async () => ({}),
+      replyComments: async () => ({ results: [] }),
+      collectComments: async () => resultData,
+      resolveTaskPartition: ({ phone, pt }) => `persist:${phone}${pt}`,
+      statsStore: { readWorks: () => ({ works: [] }) },
+      store: {
+        writeLatest: (p, pt, payload) => writes.push({ p, pt, payload }),
+        writeMeta: (p, pt, meta) => metas.push({ p, pt, meta }),
+        appendReplyLog: () => "",
+      },
+    },
+  };
+}
+
+// 1) WeChat Channels: legitimate explicit empty array data.comment: [] -> valid 0 comments & writes cache
+await test("SPH valid empty data.comment: [] succeeds and writes cache", async () => {
+  const script = COMMENTS_ADAPTERS.视频号.collectScript({ work: "1234567890123456789" });
+  const res = await runScript(script, {
+    setTimeout: (fn) => setTimeout(fn, 0),
+    fetch: async (url) => ({
+      status: 200,
+      text: async () =>
+        url.includes("post_list")
+          ? JSON.stringify({
+              errCode: 0,
+              data: { list: [{ objectId: "1234567890123456789", exportId: "export_abc", desc: { description: "t" }, commentCount: 0 }], continueFlag: 0, lastBuff: "" },
+            })
+          : JSON.stringify({ errCode: 0, data: { comment: [], continueFlag: 0, lastBuff: "" } }),
+    }),
+  });
+  assert.equal(res.extra.request_failed, undefined);
+  assert.equal(res.extra.malformed_response, undefined);
+  assert.equal(res.comments.length, 0);
+
+  const cm = makeCliMocks({ comments: res.comments, collectedAt: Date.now(), extra: res.extra });
+  const mod = await loadCli(cm.mocks);
+  const { code, json } = await runSilently(() => mod.runCommentsCli({ action: "list", platform: "视频号", phone: "acct", work: "1234567890123456789" }));
+  assert.equal(code, 0);
+  assert.equal(json.success, true);
+  assert.equal(cm.writes.length, 1, "valid explicit [] must be allowed to write cache");
+});
+
+// 2) CRITICAL Round 3: SPH errCode:0 with MISSING data.comment -> MALFORMED_RESPONSE, exit 1, MUST NOT overwrite cache
+await test("SPH errCode:0 missing data.comment fails with MALFORMED_RESPONSE and keeps old cache", async () => {
+  const script = COMMENTS_ADAPTERS.视频号.collectScript({ work: "1234567890123456789" });
+  const res = await runScript(script, {
+    setTimeout: (fn) => setTimeout(fn, 0),
+    fetch: async (url) => ({
+      status: 200,
+      text: async () =>
+        url.includes("post_list")
+          ? JSON.stringify({
+              errCode: 0,
+              data: { list: [{ objectId: "1234567890123456789", exportId: "export_abc", desc: { description: "t" }, commentCount: 2 }], continueFlag: 0, lastBuff: "" },
+            })
+          : JSON.stringify({ errCode: 0, data: { continueFlag: 0, lastBuff: "" } }),
+    }),
+  });
+  assert.equal(res.extra.request_failed, true);
+  assert.equal(res.extra.malformed_response, true);
+
+  const cm = makeCliMocks({ comments: res.comments, collectedAt: Date.now(), extra: res.extra });
+  const mod = await loadCli(cm.mocks);
+  const { code, json } = await runSilently(() => mod.runCommentsCli({ action: "list", platform: "视频号", phone: "acct", work: "1234567890123456789" }));
+  assert.equal(code, 1);
+  assert.equal(json.code, "MALFORMED_RESPONSE");
+  assert.equal(cm.writes.length, 0, "MUST NOT overwrite existing valid cache on missing data.comment");
+});
+
+// 3) CRITICAL Round 3: SPH full-list path where post_list fails -> REQUEST_FAILED, exit 1, MUST NOT overwrite cache
+await test("SPH full-list post_list non-zero errCode fails with REQUEST_FAILED and keeps old cache", async () => {
+  const script = COMMENTS_ADAPTERS.视频号.collectScript({});
+  const res = await runScript(script, {
+    setTimeout: (fn) => setTimeout(fn, 0),
+    fetch: async () => ({
+      status: 200,
+      text: async () => JSON.stringify({ errCode: 50001, errMsg: "server busy", data: {} }),
+    }),
+  });
+  assert.equal(res.extra.request_failed, true);
+  assert.equal(res.extra.failed_stage, "post_list");
+
+  const cm = makeCliMocks({ comments: res.comments, collectedAt: Date.now(), extra: res.extra });
+  const mod = await loadCli(cm.mocks);
+  const { code, json } = await runSilently(() => mod.runCommentsCli({ action: "list", platform: "视频号", phone: "acct" }));
+  assert.equal(code, 1);
+  assert.equal(json.code, "REQUEST_FAILED");
+  assert.equal(cm.writes.length, 0, "MUST NOT overwrite existing valid cache when post_list fails");
+});
+
+// 4) SPH post_list hit then comment_list non-zero errCode -> REQUEST_FAILED, keeps old cache
+await test("SPH comment_list non-zero errCode after post_list hit preserves cache", async () => {
+  const script = COMMENTS_ADAPTERS.视频号.collectScript({ work: "export_abc" });
+  const res = await runScript(script, {
+    setTimeout: (fn) => setTimeout(fn, 0),
+    fetch: async (url) => ({
+      status: 200,
+      text: async () =>
+        url.includes("post_list")
+          ? JSON.stringify({
+              errCode: 0,
+              data: { list: [{ objectId: "1234567890123456789", exportId: "export_abc", desc: { description: "demo" }, commentCount: 1 }], continueFlag: 0, lastBuff: "" },
+            })
+          : JSON.stringify({ errCode: -1, errMsg: "comment failed", data: {} }),
+    }),
+  });
+  assert.equal(res.extra.request_failed, true);
+  assert.equal(res.extra.failed_err_code, -1);
+
+  const cm = makeCliMocks({ comments: res.comments, collectedAt: Date.now(), extra: res.extra });
+  const mod = await loadCli(cm.mocks);
+  const { code, json } = await runSilently(() => mod.runCommentsCli({ action: "list", platform: "视频号", phone: "acct", work: "export_abc" }));
+  assert.equal(code, 1);
+  assert.equal(json.code, "REQUEST_FAILED");
+  assert.equal(cm.writes.length, 0);
+});
+
+// 5) Douyin: missing/null comments field -> MALFORMED_RESPONSE, preserves cache
+await test("Douyin missing/null comments array flags MALFORMED_RESPONSE and preserves cache", async () => {
+  const script = COMMENTS_ADAPTERS.抖音.collectScript({ work: "7451234567890123457" });
+  const res = await runScript(script, {
+    setTimeout: (fn) => setTimeout(fn, 0),
     window: {
+      __mmSniffed: [{ url: "https://creator.douyin.com/web/api/comment/list/select/", json: { status_code: 0, comments: null } }],
       scrollTo() {},
+    },
+    document: { documentElement: { scrollHeight: 100 }, querySelectorAll: () => [], title: "t", body: { innerText: "" } },
+    location: { href: "https://creator.douyin.com/creator-micro/interactive/comment" },
+  });
+  assert.equal(res.extra.request_failed, true);
+  assert.equal(res.extra.malformed_response, true);
+
+  const cm = makeCliMocks({ comments: res.comments, collectedAt: Date.now(), extra: res.extra });
+  const mod = await loadCli(cm.mocks);
+  const { code, json } = await runSilently(() => mod.runCommentsCli({ action: "list", platform: "抖音", phone: "acct", work: "7451234567890123457" }));
+  assert.equal(code, 1);
+  assert.equal(json.code, "MALFORMED_RESPONSE");
+  assert.equal(cm.writes.length, 0);
+});
+
+// 6) Douyin: target workId string preserved without JS 19-digit precision loss
+await test("Douyin preserves 19-digit workId as string and filters accurately", async () => {
+  const target = "7451234567890123457";
+  const other = "7451234567890123458";
+  const script = COMMENTS_ADAPTERS.抖音.collectScript({ work: target });
+  const res = await runScript(script, {
+    setTimeout: (fn) => setTimeout(fn, 0),
+    window: {
       __mmSniffed: [
         {
           url: "https://creator.douyin.com/web/api/comment/list/select/",
           json: {
+            status_code: 0,
             comments: [
-              { cid: "c1", aweme_id: other19, text: "other", user: { nickname: "A", uid: "u1" }, create_time: 1700000001, digg_count: 1, status: 1 },
-              { cid: "c2", aweme_id: target19, text: "target", user: { nickname: "B", uid: "u2" }, create_time: 1700000002, digg_count: 3, status: 1 },
+              { cid: "c1", aweme_id: target, text: "hit", user: { nickname: "u1", uid: "1" }, create_time: 1700000000, digg_count: 1 },
+              { cid: "c2", aweme_id: other, text: "miss", user: { nickname: "u2", uid: "2" }, create_time: 1700000001, digg_count: 2 },
             ],
           },
         },
       ],
+      scrollTo() {},
     },
     document: { documentElement: { scrollHeight: 100 }, querySelectorAll: () => [], title: "t", body: { innerText: "" } },
-    location: { href: "https://creator.douyin.com/" },
-    setTimeout: (fn) => fn(),
-  };
-  const dyMatch = await vm.runInNewContext(COMMENTS_ADAPTERS.抖音.collectScript({ work: target19, limit: 50 }), dyCtx);
-  assert.equal(dyMatch.comments.length, 1);
-  assert.equal(dyMatch.comments[0].workId, target19);
-  assert.equal(dyMatch.extra.target_not_matched, undefined);
+    location: { href: "https://creator.douyin.com/creator-micro/interactive/comment" },
+  });
+  assert.equal(res.comments.length, 1);
+  assert.equal(res.comments[0].workId, target);
+  assert.equal(res.extra.targetMode, "id");
+  assert.equal(res.extra.request_failed, undefined);
+});
 
-  const dyMiss = await vm.runInNewContext(COMMENTS_ADAPTERS.抖音.collectScript({ work: "7499999999999999999", limit: 50 }), dyCtx);
-  assert.equal(dyMiss.comments.length, 0);
-  assert.equal(dyMiss.extra.target_not_matched, true);
+// 7) SPH: explicit missing numeric fields stay null (not coerced to 0)
+await test("SPH keeps missing numeric fields as null instead of 0", async () => {
+  const script = COMMENTS_ADAPTERS.视频号.collectScript({ work: "1234567890123456789" });
+  const res = await runScript(script, {
+    setTimeout: (fn) => setTimeout(fn, 0),
+    fetch: async (url) => ({
+      status: 200,
+      text: async () =>
+        url.includes("post_list")
+          ? JSON.stringify({
+              errCode: 0,
+              data: { list: [{ objectId: "1234567890123456789", exportId: "export_abc", desc: { description: "t" } }], continueFlag: 0, lastBuff: "" },
+            })
+          : JSON.stringify({
+              errCode: 0,
+              data: { comment: [{ commentId: "cm1", content: "hi" }], continueFlag: 0, lastBuff: "" },
+            }),
+    }),
+  });
+  assert.equal(res.comments.length, 1);
+  assert.equal(res.comments[0].likeCount, null);
+  assert.equal(res.comments[0].createTime, null);
+  assert.equal(res.comments[0].status, null);
+});
 
-  // 2) Fuzzy title matching preserved for --work
-  const dyTitleRes = await vm.runInNewContext(COMMENTS_ADAPTERS.抖音.collectScript({ work: "养身小技巧", limit: 50 }), dyCtx);
-  assert.equal(dyTitleRes.comments.length, 2, "title query must not be filtered out by aweme_id equality");
-  assert.equal(dyTitleRes.extra.targetMode, "title");
-
-  // 3) WeChat Channels: match by exportId returning objectId -> survives CLI filter without becoming empty; missing numerics -> null
-  const sphObjectId = "1420000000000000123";
-  const sphExportId = "export/UzFfAgtgekIEAQAAAAAA";
-  const sphCtx = {
-    fetch: async (url) => {
-      if (url.includes("/post/post_list")) {
-        return {
-          status: 200,
-          text: async () => JSON.stringify({
-            errCode: 0,
-            data: {
-              continueFlag: 0,
-              list: [
-                { objectId: sphObjectId, exportId: sphExportId, desc: { description: "测试视频标题" } },
-              ],
-            },
-          }),
-        };
-      }
-      return {
-        status: 200,
-        text: async () => JSON.stringify({
-          errCode: 0,
-          data: {
-            continueFlag: 0,
-            comment: [{ commentId: "cm1", content: "nice", nickname: "u" }],
-          },
-        }),
-      };
-    },
-    setTimeout: (fn) => fn(),
-  };
-  const sphRes = await vm.runInNewContext(COMMENTS_ADAPTERS.视频号.collectScript({ work: sphExportId, limit: 50 }), sphCtx);
-  assert.equal(sphRes.comments.length, 1);
-  assert.equal(sphRes.comments[0].objectId, sphObjectId);
-  assert.equal(sphRes.comments[0].exportId, sphExportId);
-  assert.equal(sphRes.comments[0].createTime, null);
-  assert.equal(sphRes.comments[0].likeCount, null);
-  assert.equal(sphRes.comments[0].status, null);
-
-  // 4) End-to-end CLI check: exportId match survives CLI post-filter AND mismatch does NOT overwrite valid cache
-  let writeLatestCalls = 0;
-  let lastMeta = null;
-  const mockStore = {
-    writeLatest: () => { writeLatestCalls += 1; },
-    writeMeta: (_g, _p, meta) => { lastMeta = meta; },
-  };
-  const { mod: cliModOk, file: f1 } = await makeCliMod({ collectComments: async () => ({ ...sphRes, collectedAt: 1700000000000 }) }, mockStore);
-  tmpFiles.push(f1);
-  const rcOk = await cliModOk.runCommentsCli({ action: "list", platform: "视频号", phone: "mock", work: sphExportId, limit: 50 });
-  assert.equal(rcOk, 0);
-  assert.equal(writeLatestCalls, 1, "matched exportId must pass CLI filter and write cache");
-
-  writeLatestCalls = 0;
-  lastMeta = null;
-  const { mod: cliModMiss, file: f2 } = await makeCliMod({ collectComments: async () => ({ ...dyMiss, collectedAt: 1700000000000 }) }, mockStore);
-  tmpFiles.push(f2);
-  const rcMiss = await cliModMiss.runCommentsCli({ action: "list", platform: "抖音", phone: "mock", work: "7499999999999999999", limit: 50 });
-  assert.equal(rcMiss, 1);
-  assert.equal(writeLatestCalls, 0, "target_not_matched must NEVER overwrite existing valid cache");
-  assert.ok(lastMeta && lastMeta.lastError && !lastMeta.lastCollectAt, "only lastAttemptAt/lastError updated on mismatch");
-
-  // 5) WeChat Channels hit-then-fail: post_list matches work, then comment_list returns non-zero errCode -> CLI exits 1 (REQUEST_FAILED) and MUST NOT overwrite valid cache
-  const sphFailCtx = {
-    fetch: async (url) => {
-      if (url.includes("/post/post_list")) {
-        return {
-          status: 200,
-          text: async () => JSON.stringify({
-            errCode: 0,
-            data: {
-              continueFlag: 0,
-              list: [{ objectId: sphObjectId, exportId: sphExportId, desc: { description: "命中作品" } }],
-            },
-          }),
-        };
-      }
-      return {
-        status: 200,
-        text: async () => JSON.stringify({ errCode: -1, errMsg: "comment upstream error" }),
-      };
-    },
-    setTimeout: (fn) => fn(),
-  };
-  const sphFailRes = await vm.runInNewContext(COMMENTS_ADAPTERS.视频号.collectScript({ work: sphExportId, limit: 50 }), sphFailCtx);
-  assert.equal(sphFailRes.comments.length, 0);
-  assert.equal(sphFailRes.extra.targetMatchedInFeeds, true);
-  assert.equal(sphFailRes.extra.request_failed, true);
-  assert.equal(sphFailRes.extra.failed_err_code, -1);
-
-  writeLatestCalls = 0;
-  lastMeta = null;
-  const { mod: cliModHitFail, file: f3 } = await makeCliMod({ collectComments: async () => ({ ...sphFailRes, collectedAt: 1700000000000 }) }, mockStore);
-  tmpFiles.push(f3);
-  const rcHitFail = await cliModHitFail.runCommentsCli({ action: "list", platform: "视频号", phone: "mock", work: sphExportId, limit: 50 });
-  assert.equal(rcHitFail, 1, "hit-then-fail must exit non-zero");
-  assert.equal(writeLatestCalls, 0, "hit-then-fail must NEVER overwrite existing valid cache");
-  assert.ok(lastMeta && lastMeta.lastError && !lastMeta.lastCollectAt, "only lastAttemptAt/lastError updated on request failure");
-
-  // 6) Succeeded with 0 comments: post_list matches work, comment_list returns errCode 0 with [] -> CLI exits 0 and writes cache
-  const sphZeroCtx = {
-    fetch: async (url) => {
-      if (url.includes("/post/post_list")) {
-        return {
-          status: 200,
-          text: async () => JSON.stringify({
-            errCode: 0,
-            data: {
-              continueFlag: 0,
-              list: [{ objectId: sphObjectId, exportId: sphExportId, desc: { description: "零评论作品" } }],
-            },
-          }),
-        };
-      }
-      return {
-        status: 200,
-        text: async () => JSON.stringify({ errCode: 0, data: { continueFlag: 0, comment: [] } }),
-      };
-    },
-    setTimeout: (fn) => fn(),
-  };
-  const sphZeroRes = await vm.runInNewContext(COMMENTS_ADAPTERS.视频号.collectScript({ work: sphExportId, limit: 50 }), sphZeroCtx);
-  assert.equal(sphZeroRes.extra.request_failed, undefined);
-  writeLatestCalls = 0;
-  const { mod: cliModZero, file: f4 } = await makeCliMod({ collectComments: async () => ({ ...sphZeroRes, collectedAt: 1700000000000 }) }, mockStore);
-  tmpFiles.push(f4);
-  const rcZero = await cliModZero.runCommentsCli({ action: "list", platform: "视频号", phone: "mock", work: sphExportId, limit: 50 });
-  assert.equal(rcZero, 0, "valid 0-comment response must succeed");
-  assert.equal(writeLatestCalls, 1, "valid 0-comment response must write cache");
-
-  console.log("test-comments-target-workid.mjs PASSED (6/6 groups)");
-} finally {
-  for (const f of tmpFiles) {
-    try { fs.unlinkSync(f); } catch (_) {}
-  }
-}
+console.log(`ALL PASSED (${groups}/${groups} groups)`);

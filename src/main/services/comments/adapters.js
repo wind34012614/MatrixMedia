@@ -334,8 +334,29 @@ const COMMENTS_ADAPTERS = {
   let targetMatched = false;
   const harvest = () => {
     for (const resp of sniffed()) {
-      const j = resp.json || {};
-      for (const c of j.comments || []) {
+      const j = resp.json;
+      if (!j || typeof j !== "object") {
+        out.extra.request_failed = true;
+        out.extra.malformed_response = true;
+        out.extra.failed_stage = "comment_list";
+        out.extra.failed_err_msg = "comment/list/select response is not an object";
+        continue;
+      }
+      if (j.status_code !== undefined && Number(j.status_code) !== 0) {
+        out.extra.request_failed = true;
+        out.extra.failed_stage = "comment_list";
+        out.extra.failed_err_code = j.status_code;
+        out.extra.failed_err_msg = String(j.status_msg || "").slice(0, 120);
+        continue;
+      }
+      if (!Array.isArray(j.comments)) {
+        out.extra.request_failed = true;
+        out.extra.malformed_response = true;
+        out.extra.failed_stage = "comment_list";
+        out.extra.failed_err_msg = "comment/list/select missing comments array";
+        continue;
+      }
+      for (const c of j.comments) {
         const id = String(c.cid || "");
         const wid = c.aweme_id != null ? String(c.aweme_id) : "";
         if (wid) awemeIds.add(wid);
@@ -535,9 +556,24 @@ const COMMENTS_ADAPTERS = {
       pageSize: 10, onlyUnread: false, needAllCommentCount: true,
       userpageType: 3, forMcn: false, lastBuff: buff,
     });
-    if (j.errCode !== 0) break;
-    const d = j.data || {};
-    feeds = feeds.concat(d.list || []);
+    if (j.errCode !== 0) {
+      out.extra.request_failed = true;
+      out.extra.failed_stage = "post_list";
+      out.extra.failed_err_code = j.errCode;
+      out.extra.failed_err_msg = String(j.errMsg || "").slice(0, 120);
+      if (feeds.length > 0) out.extra.partial = true;
+      break;
+    }
+    if (!j.data || typeof j.data !== "object" || !Array.isArray(j.data.list)) {
+      out.extra.request_failed = true;
+      out.extra.malformed_response = true;
+      out.extra.failed_stage = "post_list";
+      out.extra.failed_err_msg = "post_list missing data.list array";
+      if (feeds.length > 0) out.extra.partial = true;
+      break;
+    }
+    const d = j.data;
+    feeds = feeds.concat(d.list);
     buff = d.lastBuff || "";
     flag = !!d.continueFlag && !!buff;
     await __sleep(600);
@@ -582,7 +618,7 @@ const COMMENTS_ADAPTERS = {
     verifyList = (targets.length ? targets : feeds.slice(0, 1)).slice(0, 10);
   }
   const seen = new Set();
-  for (const feed of verifyList) {
+  if (!out.extra.request_failed) for (const feed of verifyList) {
     if (out.comments.length >= LIMIT) break;
     const exportId = feed.exportId != null && String(feed.exportId) !== ""
       ? String(feed.exportId)
@@ -599,14 +635,22 @@ const COMMENTS_ADAPTERS = {
       });
       if (j.errCode !== 0) {
         out.extra.request_failed = true;
+        out.extra.failed_stage = "comment_list";
         out.extra.failed_err_code = j.errCode;
         out.extra.failed_err_msg = String(j.errMsg || "").slice(0, 120);
         if (directTargetFallback) out.extra.target_not_matched = true;
         break;
       }
-      const d = j.data || {};
+      if (!j.data || typeof j.data !== "object" || !Array.isArray(j.data.comment)) {
+        out.extra.request_failed = true;
+        out.extra.malformed_response = true;
+        out.extra.failed_stage = "comment_list";
+        out.extra.failed_err_msg = "comment_list missing data.comment array";
+        break;
+      }
+      const d = j.data;
       if (!out.extra.rawSample) out.extra.rawSample = JSON.stringify(d).slice(0, 2500);
-      for (const c of d.comment || []) {
+      for (const c of d.comment) {
         const id = String(c.commentId || "");
         if (!id || seen.has(id)) continue;
         seen.add(id);

@@ -195,7 +195,10 @@ export async function runCommentsCli({
           String(c.workTitle || "").includes(workStr)
       );
     }
-    const requestFailed = Boolean(data.extra && data.extra.request_failed);
+    const malformedResponse = Boolean(
+      !Array.isArray(data.comments) || (data.extra && data.extra.malformed_response)
+    );
+    const requestFailed = Boolean(malformedResponse || (data.extra && data.extra.request_failed));
     const targetNotMatched = Boolean(
       (data.extra && data.extra.target_not_matched) ||
       (!requestFailed && workStr && comments.length === 0 && data.extra && data.extra.targetMode === "title")
@@ -204,16 +207,20 @@ export async function runCommentsCli({
       group: phone,
       platform,
       work: workStr,
-      count: comments.length,
+      count: Array.isArray(comments) ? comments.length : 0,
       collectedAt: data.collectedAt,
-      comments,
+      comments: Array.isArray(comments) ? comments : [],
       extra: data.extra,
     };
-    // 请求失败（如 post_list 命中后 comment_list 返回非零 errCode）绝不按空结果覆盖已有有效缓存
+    // 请求失败/响应缺字段（如 post_list 失败、comment_list 非零 errCode 或缺少 data.comment 数组）绝不覆盖已有有效缓存
     if (requestFailed) {
       const errCode = data.extra && data.extra.failed_err_code != null ? data.extra.failed_err_code : "";
       const errMsg = (data.extra && data.extra.failed_err_msg) || "";
-      const message = `评论接口请求失败${errCode !== "" ? ` (errCode=${errCode})` : ""}${errMsg ? `: ${errMsg}` : ""}`;
+      const stage = (data.extra && data.extra.failed_stage) || "";
+      const code = malformedResponse ? "MALFORMED_RESPONSE" : "REQUEST_FAILED";
+      const message = malformedResponse
+        ? `评论接口响应缺字段或结构异常${stage ? ` (${stage})` : ""}${errMsg ? `: ${errMsg}` : ""}`
+        : `评论接口请求失败${stage ? ` (${stage})` : ""}${errCode !== "" ? ` (errCode=${errCode})` : ""}${errMsg ? `: ${errMsg}` : ""}`;
       store.writeMeta(phone, platform, {
         lastAttemptAt: Date.now(),
         lastError: message,
@@ -222,7 +229,7 @@ export async function runCommentsCli({
         success: false,
         action: "list",
         ms: Date.now() - startedAt,
-        code: "REQUEST_FAILED",
+        code,
         error: message,
         ...payload,
       });
