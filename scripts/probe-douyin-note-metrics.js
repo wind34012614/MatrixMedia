@@ -55,8 +55,12 @@ function sanitizePathname(rawUrl) {
     const clean = String(rawUrl || "").split("?")[0].split("#")[0];
     pathname = clean.startsWith("/") ? clean : "/" + clean;
   }
-  // 脱敏动态数字 ID（例如 19 位作品 ID / 用户 ID），避免出现在输出日志中
-  return pathname.replace(/\/\d{6,}(?=\/|$)/g, "/:id");
+  // 脱敏动态数字 ID、UUID、长十六进制/哈希/随机令牌段，仅保留静态路径结构与固定占位符
+  return pathname
+    .replace(/\/\d{6,}(?=\/|$)/g, "/:id")
+    .replace(/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=\/|$)/gi, "/:uuid")
+    .replace(/\/[0-9a-f]{12,}(?=\/|$)/gi, "/:hash")
+    .replace(/\/[A-Za-z0-9_-]{24,}(?=\/|$)/g, "/:token");
 }
 
 function formatIsoWithTimezone(date = new Date()) {
@@ -206,7 +210,17 @@ function resolvePartitionFromArgs(args, resolver = null) {
     if (!/^persist:[^/\\\s]+抖音$/.test(rawPart)) {
       throw new Error("UNVERIFIED_PARTITION: partition must match persist:<account>抖音");
     }
-    return rawPart;
+    // 禁止仅凭字符串格式校验就认定为已验证；必须由授权 resolver 确认账号与分区归属
+    if (typeof resolver !== "function") {
+      throw new Error(
+        "UNVERIFIED_PARTITION_OWNERSHIP: format check alone cannot verify account/data-dir ownership; pass --phone with authorized resolver"
+      );
+    }
+    const verifiedPart = String(resolver({ partition: rawPart, pt: "抖音" }) || "").trim();
+    if (!verifiedPart || verifiedPart !== rawPart) {
+      throw new Error("UNVERIFIED_PARTITION_OWNERSHIP: partition ownership could not be verified");
+    }
+    return verifiedPart;
   }
   if (!args || !args.phone || !String(args.phone).trim()) {
     throw new Error("MISSING_ACCOUNT_SELECTOR: provide --phone or verified --partition");
