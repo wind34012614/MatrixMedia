@@ -126,7 +126,75 @@ try {
   assert.equal(writeLatestCalls, 0, "target_not_matched must NEVER overwrite existing valid cache");
   assert.ok(lastMeta && lastMeta.lastError && !lastMeta.lastCollectAt, "only lastAttemptAt/lastError updated on mismatch");
 
-  console.log("test-comments-target-workid.mjs PASSED (4/4 groups)");
+  // 5) WeChat Channels hit-then-fail: post_list matches work, then comment_list returns non-zero errCode -> CLI exits 1 (REQUEST_FAILED) and MUST NOT overwrite valid cache
+  const sphFailCtx = {
+    fetch: async (url) => {
+      if (url.includes("/post/post_list")) {
+        return {
+          status: 200,
+          text: async () => JSON.stringify({
+            errCode: 0,
+            data: {
+              continueFlag: 0,
+              list: [{ objectId: sphObjectId, exportId: sphExportId, desc: { description: "命中作品" } }],
+            },
+          }),
+        };
+      }
+      return {
+        status: 200,
+        text: async () => JSON.stringify({ errCode: -1, errMsg: "comment upstream error" }),
+      };
+    },
+    setTimeout: (fn) => fn(),
+  };
+  const sphFailRes = await vm.runInNewContext(COMMENTS_ADAPTERS.视频号.collectScript({ work: sphExportId, limit: 50 }), sphFailCtx);
+  assert.equal(sphFailRes.comments.length, 0);
+  assert.equal(sphFailRes.extra.targetMatchedInFeeds, true);
+  assert.equal(sphFailRes.extra.request_failed, true);
+  assert.equal(sphFailRes.extra.failed_err_code, -1);
+
+  writeLatestCalls = 0;
+  lastMeta = null;
+  const { mod: cliModHitFail, file: f3 } = await makeCliMod({ collectComments: async () => ({ ...sphFailRes, collectedAt: 1700000000000 }) }, mockStore);
+  tmpFiles.push(f3);
+  const rcHitFail = await cliModHitFail.runCommentsCli({ action: "list", platform: "视频号", phone: "mock", work: sphExportId, limit: 50 });
+  assert.equal(rcHitFail, 1, "hit-then-fail must exit non-zero");
+  assert.equal(writeLatestCalls, 0, "hit-then-fail must NEVER overwrite existing valid cache");
+  assert.ok(lastMeta && lastMeta.lastError && !lastMeta.lastCollectAt, "only lastAttemptAt/lastError updated on request failure");
+
+  // 6) Succeeded with 0 comments: post_list matches work, comment_list returns errCode 0 with [] -> CLI exits 0 and writes cache
+  const sphZeroCtx = {
+    fetch: async (url) => {
+      if (url.includes("/post/post_list")) {
+        return {
+          status: 200,
+          text: async () => JSON.stringify({
+            errCode: 0,
+            data: {
+              continueFlag: 0,
+              list: [{ objectId: sphObjectId, exportId: sphExportId, desc: { description: "零评论作品" } }],
+            },
+          }),
+        };
+      }
+      return {
+        status: 200,
+        text: async () => JSON.stringify({ errCode: 0, data: { continueFlag: 0, comment: [] } }),
+      };
+    },
+    setTimeout: (fn) => fn(),
+  };
+  const sphZeroRes = await vm.runInNewContext(COMMENTS_ADAPTERS.视频号.collectScript({ work: sphExportId, limit: 50 }), sphZeroCtx);
+  assert.equal(sphZeroRes.extra.request_failed, undefined);
+  writeLatestCalls = 0;
+  const { mod: cliModZero, file: f4 } = await makeCliMod({ collectComments: async () => ({ ...sphZeroRes, collectedAt: 1700000000000 }) }, mockStore);
+  tmpFiles.push(f4);
+  const rcZero = await cliModZero.runCommentsCli({ action: "list", platform: "视频号", phone: "mock", work: sphExportId, limit: 50 });
+  assert.equal(rcZero, 0, "valid 0-comment response must succeed");
+  assert.equal(writeLatestCalls, 1, "valid 0-comment response must write cache");
+
+  console.log("test-comments-target-workid.mjs PASSED (6/6 groups)");
 } finally {
   for (const f of tmpFiles) {
     try { fs.unlinkSync(f); } catch (_) {}
