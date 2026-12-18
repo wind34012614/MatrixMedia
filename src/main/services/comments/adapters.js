@@ -598,6 +598,9 @@ const COMMENTS_ADAPTERS = {
         lastBuff: cBuff, exportId, commentSelection: false, forMcn: false,
       });
       if (j.errCode !== 0) {
+        out.extra.request_failed = true;
+        out.extra.failed_err_code = j.errCode;
+        out.extra.failed_err_msg = String(j.errMsg || "").slice(0, 120);
         if (directTargetFallback) out.extra.target_not_matched = true;
         break;
       }
