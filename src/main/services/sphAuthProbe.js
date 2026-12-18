@@ -19,7 +19,7 @@ const DEFAULT_TIMEOUT_MS = 12000;
 export const EXPLICIT_SPH_AUTH_EXPIRED_CODES = new Set([300330, 300333, 300334]);
 
 const HTML_BODY_RE = /^\s*(?:<!doctype\s+html|<html\b)/i;
-const CONFIRMED_LOGIN_HTML_RE = /(?:login|qrcode|qrconnect|扫码|请先登录|请重新登录|微信登录)/i;
+const CONFIRMED_LOGIN_HTML_RE = /(?:id=["']?login|class=["'][^"']*login-?(?:page|box|form|qr)|\/cgi-bin\/login|connect\/qrconnect|qrcode|扫码登录|微信登录|请先登录|请重新登录|登录已过期)/i;
 const NETWORK_OR_TRANSIENT_RE = /\b(?:request\s+failed|network|timeout|timed?\s*out|econnreset|econnrefused|enotfound|fetch\s+failed)\b/i;
 const EXPLICIT_AUTH_MESSAGE_RE = /(?:未登录|登录已?过期|会话已?失效|请重新扫码|请先登录|session\s*(?:expired|invalid)|auth\s*(?:failed|expired|invalid)|need\s*login|please\s*login|login\s*required)/i;
 
@@ -103,10 +103,9 @@ export function classifySphHttpResponse({ statusCode = 0, contentType = "", raw 
     };
   }
   if (/text\/html/i.test(ct) || HTML_BODY_RE.test(body)) {
-    const confirmedLogin =
-      statusCode === 401 ||
-      statusCode === 403 ||
-      CONFIRMED_LOGIN_HTML_RE.test(body);
+    // 仅在响应体具备明确登录页结构/文案时才判定 expired；
+    // 401/403 无明确登录信号的 HTML 及泛化包含 "login" 字样的 200 页面一律保持 unknown
+    const confirmedLogin = CONFIRMED_LOGIN_HTML_RE.test(body);
     if (confirmedLogin) {
       return {
         state: "expired",
