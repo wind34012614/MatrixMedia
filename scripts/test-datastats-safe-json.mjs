@@ -9,7 +9,7 @@ const adaptersPath = path.resolve(
 const adaptersSrc = fs.readFileSync(adaptersPath, "utf8");
 const m = adaptersSrc.match(/const FETCH_HELPER = `([\s\S]*?)`;\s*\nconst ADAPTERS/);
 assert.ok(m, "FETCH_HELPER block must exist in dataStats/adapters.js");
-const FETCH_HELPER = m[1];
+const FETCH_HELPER = new Function("return `" + m[1] + "`;")();
 
 function makeParser(status, contentType, body) {
   const fn = new Function(
