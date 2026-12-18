@@ -59,6 +59,11 @@ const FETCH_HELPER = `
   };
   const __sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const __num = (v) => Number(v) || 0;
+  const __numOrNull = (v) => {
+    if (v === undefined || v === null || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
 `;
 
 /* ---------------- 端点探针脚本 ---------------- */
@@ -313,27 +318,35 @@ const COMMENTS_ADAPTERS = {
     landingPage: "https://creator.douyin.com/creator-micro/interactive/comment",
     collectScript: (opts = {}) => {
       const limit = Number(opts.limit) || 200;
+      const targetWork = opts.work != null ? String(opts.work).trim() : "";
       return `
 (async () => {
   ${FETCH_HELPER}
   const LIMIT = ${limit};
+  const TARGET_WORK = ${JSON.stringify(targetWork)};
   const out = { comments: [], extra: {} };
   const sniffed = () => (window.__mmSniffed || []).filter(
     (x) => x.url && x.url.indexOf("/comment/list/select") !== -1 && x.json
   );
   const seen = new Set();
   const awemeIds = new Set();
+  let targetMatched = false;
   const harvest = () => {
     for (const resp of sniffed()) {
       const j = resp.json || {};
       for (const c of j.comments || []) {
         const id = String(c.cid || "");
-        if (c.aweme_id) awemeIds.add(String(c.aweme_id));
+        const wid = c.aweme_id != null ? String(c.aweme_id) : "";
+        if (wid) awemeIds.add(wid);
+        if (TARGET_WORK) {
+          if (wid !== TARGET_WORK) continue;
+          targetMatched = true;
+        }
         if (!id || seen.has(id)) continue;
         seen.add(id);
         const u = c.user || {};
         out.comments.push({
-          workId: String(c.aweme_id || ""),
+          workId: wid,
           workTitle: "",
           commentId: id,
           content: String(c.text || ""),
@@ -385,6 +398,12 @@ const COMMENTS_ADAPTERS = {
   out.extra.total = out.comments.length;
   out.extra.respCount = sniffed().length;
   out.extra.awemeIds = [...awemeIds].slice(0, 20);
+  if (TARGET_WORK) {
+    out.extra.targetWorkId = TARGET_WORK;
+    if (!targetMatched) {
+      out.extra.target_not_matched = true;
+    }
+  }
   return out;
 })()
 `;
@@ -485,10 +504,12 @@ const COMMENTS_ADAPTERS = {
     // 每步 errCode/dataKeys 记入 extra.attempts 便于巡检校准。
     collectScript: (opts = {}) => {
       const limit = Number(opts.limit) || 200;
+      const targetWork = opts.work != null ? String(opts.work).trim() : "";
       return `
 (async () => {
   ${FETCH_HELPER}
   const LIMIT = ${limit};
+  const TARGET_WORK = ${JSON.stringify(targetWork)};
   const out = { comments: [], extra: { attempts: [] } };
   const env = () => ({
     timestamp: String(Date.now()),
@@ -521,47 +542,75 @@ const COMMENTS_ADAPTERS = {
   }
   out.extra.feedCount = feeds.length;
   out.extra.feeds = feeds.map((p) => ({
-    objectId: String(p.objectId || ""),
-    exportId: String(p.exportId || ""),
+    objectId: p.objectId != null ? String(p.objectId) : "",
+    exportId: p.exportId != null ? String(p.exportId) : "",
     title: (((p.desc || {}).description) || "").slice(0, 24),
-    commentCount: __num(p.commentCount),
+    commentCount: __numOrNull(p.commentCount),
   })).slice(0, 30);
-  // 2) 逐作品拉评论
-  const targets = feeds.filter((p) => __num(p.commentCount) > 0);
-  out.extra.targetCount = targets.length;
-  // 自检：全账号零评论时也对首个作品打一次空查，验证端点参数仍有效（errCode 应为 0）
-  const verifyList = targets.length ? targets : feeds.slice(0, 1);
+  // 2) 逐作品拉评论（指定 workId 时仅拉取该作品，不遍历前 10 条）
+  let verifyList;
+  let directTargetFallback = false;
+  if (TARGET_WORK) {
+    out.extra.targetWorkId = TARGET_WORK;
+    const matched = feeds.filter((p) => {
+      const oid = p.objectId != null ? String(p.objectId) : "";
+      const eid = p.exportId != null ? String(p.exportId) : "";
+      return oid === TARGET_WORK || eid === TARGET_WORK;
+    });
+    out.extra.targetCount = matched.length;
+    out.extra.targetMatchedInFeeds = matched.length > 0;
+    if (matched.length > 0) {
+      verifyList = matched;
+    } else {
+      directTargetFallback = true;
+      verifyList = [{ objectId: TARGET_WORK, exportId: TARGET_WORK, desc: { description: "" } }];
+    }
+  } else {
+    const targets = feeds.filter((p) => (__numOrNull(p.commentCount) || 0) > 0);
+    out.extra.targetCount = targets.length;
+    // 自检：全账号零评论时也对首个作品打一次空查，验证端点参数仍有效（errCode 应为 0）
+    verifyList = (targets.length ? targets : feeds.slice(0, 1)).slice(0, 10);
+  }
   const seen = new Set();
-  for (const feed of verifyList.slice(0, 10)) {
+  for (const feed of verifyList) {
     if (out.comments.length >= LIMIT) break;
-    const exportId = String(feed.exportId || feed.objectId || "");
+    const exportId = feed.exportId != null && String(feed.exportId) !== ""
+      ? String(feed.exportId)
+      : (feed.objectId != null ? String(feed.objectId) : "");
     if (!exportId) continue;
+    const workId = feed.objectId != null && String(feed.objectId) !== ""
+      ? String(feed.objectId)
+      : exportId;
     const feedTitle = (((feed.desc || {}).description) || "").slice(0, 40);
     let cBuff = "", cFlag = true, rounds = 0;
     while (cFlag && rounds++ < 10 && out.comments.length < LIMIT) {
       const j = await tryReq("comment_list:" + exportId.slice(-8), "/cgi-bin/mmfinderassistant-bin/comment/comment_list", {
         lastBuff: cBuff, exportId, commentSelection: false, forMcn: false,
       });
-      if (j.errCode !== 0) break;
+      if (j.errCode !== 0) {
+        if (directTargetFallback) out.extra.target_not_matched = true;
+        break;
+      }
       const d = j.data || {};
       if (!out.extra.rawSample) out.extra.rawSample = JSON.stringify(d).slice(0, 2500);
       for (const c of d.comment || []) {
         const id = String(c.commentId || "");
         if (!id || seen.has(id)) continue;
         seen.add(id);
-        const ct = __num(c.createTime || c.create_time);
+        const rawCt = __numOrNull(c.createTime != null ? c.createTime : c.create_time);
+        const createTime = rawCt == null ? null : (rawCt < 1e12 ? rawCt * 1000 : rawCt);
         out.comments.push({
-          workId: String(feed.objectId || exportId),
+          workId,
           workTitle: feedTitle,
           commentId: id,
           content: String(c.content || c.commentContent || c.text || ""),
           nickname: String(c.nickname || c.commentNickname || (c.userInfo && c.userInfo.nickname) || ""),
           authorId: String(c.username || c.finderUsername || (c.userInfo && c.userInfo.username) || ""),
-          createTime: ct < 1e12 ? ct * 1000 : ct,
-          likeCount: __num(c.likeNum != null ? c.likeNum : c.likeCount),
+          createTime,
+          likeCount: __numOrNull(c.likeNum != null ? c.likeNum : c.likeCount),
           replied: Array.isArray(c.levelTwoComment) && c.levelTwoComment.length > 0,
           replyTo: "",
-          status: __num(c.status),
+          status: __numOrNull(c.status),
           raw: c,
         });
       }
@@ -570,7 +619,7 @@ const COMMENTS_ADAPTERS = {
       await __sleep(700);
     }
   }
-  out.comments.sort((a, b) => b.createTime - a.createTime);
+  out.comments.sort((a, b) => (b.createTime ?? -Infinity) - (a.createTime ?? -Infinity));
   if (out.comments.length > LIMIT) out.comments.length = LIMIT;
   out.extra.total = out.comments.length;
   return out;
