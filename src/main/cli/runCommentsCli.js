@@ -183,24 +183,48 @@ export async function runCommentsCli({
     } catch (_) {
       /* 无统计快照不影响评论主流程 */
     }
-    // --work 过滤（标题模糊或 workId 精确）
+    // --work 过滤（支持 workId / objectId / exportId 字符串精确匹配，以及标题模糊匹配）
     let comments = data.comments;
-    if (work) {
+    const workStr = work != null ? String(work).trim() : "";
+    if (workStr) {
       comments = comments.filter(
         (c) =>
-          String(c.workId || "") === String(work) ||
-          String(c.workTitle || "").includes(work)
+          String(c.workId || "") === workStr ||
+          String(c.objectId || "") === workStr ||
+          String(c.exportId || "") === workStr ||
+          String(c.workTitle || "").includes(workStr)
       );
     }
+    const targetNotMatched = Boolean(
+      (data.extra && data.extra.target_not_matched) ||
+      (workStr && comments.length === 0 && data.extra && data.extra.targetMode === "title")
+    );
     const payload = {
       group: phone,
       platform,
-      work: work || "",
+      work: workStr,
       count: comments.length,
       collectedAt: data.collectedAt,
       comments,
       extra: data.extra,
     };
+    // 失配/未命中目标作品时绝不覆盖已有有效缓存
+    if (targetNotMatched) {
+      const message = `未匹配到目标作品: ${workStr}`;
+      store.writeMeta(phone, platform, {
+        lastAttemptAt: Date.now(),
+        lastError: message,
+      });
+      print({
+        success: false,
+        action: "list",
+        ms: Date.now() - startedAt,
+        code: "TARGET_NOT_MATCHED",
+        error: message,
+        ...payload,
+      });
+      return 1;
+    }
     store.writeLatest(phone, platform, payload);
     store.writeMeta(phone, platform, {
       lastCollectAt: data.collectedAt,
