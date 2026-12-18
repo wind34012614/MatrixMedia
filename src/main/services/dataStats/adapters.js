@@ -46,11 +46,27 @@ const FETCH_HELPER = `
       return { status, json: JSON.parse(trimmed) };
     } catch (_) {
       if (isHtml) {
+        const bodyLower = trimmed.slice(0, 4096).toLowerCase();
         const isGateway = status >= 500;
-        const code = isGateway ? "UPSTREAM_GATEWAY_HTML" : "UPSTREAM_HTML_RESPONSE";
-        const msg = isGateway
-          ? code + ": HTTP " + status + " at " + path + " (gateway error, non-auth)"
-          : code + ": HTTP " + status + " at " + path + " (expected JSON, received <html response)";
+        const isRateLimit = status === 429;
+        const hasExplicitLoginSignal =
+          status === 401 ||
+          /(?:passport|qrconnect|qrcode|扫码登录|微信登录|请先登录|请重新登录|登录已过期|id=["']?login|class=["'][^"']*login-?(?:page|box|form|qr))/i.test(bodyLower);
+        let code;
+        let msg;
+        if (isGateway) {
+          code = "UPSTREAM_GATEWAY_HTML";
+          msg = code + ": HTTP " + status + " at " + path + " (gateway error, non-auth)";
+        } else if (isRateLimit) {
+          code = "UPSTREAM_RATE_LIMITED_HTML";
+          msg = code + ": HTTP " + status + " at " + path + " (rate limited, non-auth)";
+        } else if (hasExplicitLoginSignal) {
+          code = "UPSTREAM_HTML_RESPONSE";
+          msg = code + ": HTTP " + status + " at " + path + " (expected JSON, received <html response)";
+        } else {
+          code = "UPSTREAM_NON_JSON_PAGE";
+          msg = code + ": HTTP " + status + " at " + path + " (unexpected non-login page, non-auth)";
+        }
         const err = new Error(msg);
         err.code = code;
         err.status = status;
