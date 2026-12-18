@@ -438,6 +438,11 @@
       "name": "sph-auth-probe-3state",
       "file": "scripts/test-sph-auth-probe-3state.mjs",
       "description": "视频号鉴权三态探测：隔离 5xx/429/408 与非登录二维码维护页"
+    },
+    {
+      "name": "comments-target-workid",
+      "file": "scripts/test-comments-target-workid.mjs",
+      "description": "评论定向 workId：区分合法空数组与缺字段/post_list 失败且不覆盖缓存"
     }
   ]
 }

@@ -183,24 +183,75 @@ export async function runCommentsCli({
     } catch (_) {
       /* 无统计快照不影响评论主流程 */
     }
-    // --work 过滤（标题模糊或 workId 精确）
+    // --work 过滤（支持 workId / objectId / exportId 字符串精确匹配，以及标题模糊匹配）
     let comments = data.comments;
-    if (work) {
+    const workStr = work != null ? String(work).trim() : "";
+    if (workStr) {
       comments = comments.filter(
         (c) =>
-          String(c.workId || "") === String(work) ||
-          String(c.workTitle || "").includes(work)
+          String(c.workId || "") === workStr ||
+          String(c.objectId || "") === workStr ||
+          String(c.exportId || "") === workStr ||
+          String(c.workTitle || "").includes(workStr)
       );
     }
+    const malformedResponse = Boolean(
+      !Array.isArray(data.comments) || (data.extra && data.extra.malformed_response)
+    );
+    const requestFailed = Boolean(malformedResponse || (data.extra && data.extra.request_failed));
+    const targetNotMatched = Boolean(
+      (data.extra && data.extra.target_not_matched) ||
+      (!requestFailed && workStr && comments.length === 0 && data.extra && data.extra.targetMode === "title")
+    );
     const payload = {
       group: phone,
       platform,
-      work: work || "",
-      count: comments.length,
+      work: workStr,
+      count: Array.isArray(comments) ? comments.length : 0,
       collectedAt: data.collectedAt,
-      comments,
+      comments: Array.isArray(comments) ? comments : [],
       extra: data.extra,
     };
+    // 请求失败/响应缺字段（如 post_list 失败、comment_list 非零 errCode 或缺少 data.comment 数组）绝不覆盖已有有效缓存
+    if (requestFailed) {
+      const errCode = data.extra && data.extra.failed_err_code != null ? data.extra.failed_err_code : "";
+      const errMsg = (data.extra && data.extra.failed_err_msg) || "";
+      const stage = (data.extra && data.extra.failed_stage) || "";
+      const code = malformedResponse ? "MALFORMED_RESPONSE" : "REQUEST_FAILED";
+      const message = malformedResponse
+        ? `评论接口响应缺字段或结构异常${stage ? ` (${stage})` : ""}${errMsg ? `: ${errMsg}` : ""}`
+        : `评论接口请求失败${stage ? ` (${stage})` : ""}${errCode !== "" ? ` (errCode=${errCode})` : ""}${errMsg ? `: ${errMsg}` : ""}`;
+      store.writeMeta(phone, platform, {
+        lastAttemptAt: Date.now(),
+        lastError: message,
+      });
+      print({
+        success: false,
+        action: "list",
+        ms: Date.now() - startedAt,
+        code,
+        error: message,
+        ...payload,
+      });
+      return 1;
+    }
+    // 失配/未命中目标作品时绝不覆盖已有有效缓存
+    if (targetNotMatched) {
+      const message = `未匹配到目标作品: ${workStr}`;
+      store.writeMeta(phone, platform, {
+        lastAttemptAt: Date.now(),
+        lastError: message,
+      });
+      print({
+        success: false,
+        action: "list",
+        ms: Date.now() - startedAt,
+        code: "TARGET_NOT_MATCHED",
+        error: message,
+        ...payload,
+      });
+      return 1;
+    }
     store.writeLatest(phone, platform, payload);
     store.writeMeta(phone, platform, {
       lastCollectAt: data.collectedAt,
