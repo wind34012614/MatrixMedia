@@ -38,6 +38,7 @@ import { withCliPublishShutdownHook } from "../services/cliShutdownGuard";
 import { runDouyinCliLogin } from "../services/cliLogin/douyinCliLogin";
 import { runSphCliLogin } from "../services/cliLogin/sphCliLogin";
 import { runSphChromeLogin } from "../services/cliLogin/sphChromeLogin";
+import { runBilibiliCliLogin } from "../services/cliLogin/blblCliLogin";
 import { runSingleFilePublish } from "../services/publishVideo";
 import { changeData } from "../server/utils";
 import { createScheduledRecord } from "../services/scheduledPublish";
@@ -513,6 +514,9 @@ export async function runCliMain(argv = process.argv) {
           return result.exitCode;
         }
         return await runSphCliLogin(loginOpts);
+      }
+      if (v.platform === "哔哩哔哩") {
+        return await runBilibiliCliLogin(loginOpts);
       }
       return await runDouyinCliLogin(loginOpts);
     } catch (e) {
