@@ -19,7 +19,9 @@ const DEFAULT_TIMEOUT_MS = 12000;
 export const EXPLICIT_SPH_AUTH_EXPIRED_CODES = new Set([300330, 300333, 300334]);
 
 const HTML_BODY_RE = /^\s*(?:<!doctype\s+html|<html\b)/i;
-const CONFIRMED_LOGIN_HTML_RE = /(?:id=["']?login|class=["'][^"']*login-?(?:page|box|form|qr)|\/cgi-bin\/login|connect\/qrconnect|qrcode|扫码登录|微信登录|请先登录|请重新登录|登录已过期)/i;
+// 仅匹配可确认的登录表单、密码输入框、登录跳转脚本/Meta、明确登录容器或明确掉登提示；
+// 绝不凭孤立词（qrcode / 二维码 / 扫码 / login / 微信登录）误判维护页、帮助页或错误页。
+const CONFIRMED_LOGIN_HTML_RE = /(?:action=["'][^"']*(?:\/login|\/signin|passport\.)|<input[^>]+type=["']password["']|(?:location\.href|window\.location(?:\.href)?|http-equiv=["']refresh["'][^>]+url)\s*=\s*["']?[^;"']*(?:\/login|\/cgi-bin\/login|connect\/qrconnect|passport\.)|id=["'](?:login[-_]?form|login[-_]?box|qrcode[-_]?login)["']|class=["'][^"']*(?:login-(?:page|box|form|container|qrcode)|qr-login-box)|请先登录|请重新登录|登录已过期|会话已失效|扫码登录已失效)/i;
 const NETWORK_OR_TRANSIENT_RE = /\b(?:request\s+failed|network|timeout|timed?\s*out|econnreset|econnrefused|enotfound|fetch\s+failed)\b/i;
 const EXPLICIT_AUTH_MESSAGE_RE = /(?:未登录|登录已?过期|会话已?失效|请重新扫码|请先登录|session\s*(?:expired|invalid)|auth\s*(?:failed|expired|invalid)|need\s*login|please\s*login|login\s*required)/i;
 
@@ -94,12 +96,26 @@ export function classifySphAuthPayload(payload) {
 export function classifySphHttpResponse({ statusCode = 0, contentType = "", raw = "" } = {}) {
   const ct = String(contentType || "");
   const body = String(raw || "");
-  // 优先隔离所有 5xx 服务端/网关故障（无论返回 HTML 还是 JSON），一律按 unknown 处理，绝不误报过期或有效
+  // 优先隔离 5xx 服务端/网关故障、429 限流与 408 超时（无论返回 HTML 还是 JSON，哪怕正文含登录措辞），一律按 unknown 处理
   if (statusCode >= 500) {
     return {
       state: "unknown",
       ok: false,
       reason: `服务端异常 (status=${statusCode})`,
+    };
+  }
+  if (statusCode === 429) {
+    return {
+      state: "unknown",
+      ok: false,
+      reason: "请求被限流 (status=429)",
+    };
+  }
+  if (statusCode === 408) {
+    return {
+      state: "unknown",
+      ok: false,
+      reason: "请求超时 (status=408)",
     };
   }
   if (/text\/html/i.test(ct) || HTML_BODY_RE.test(body)) {

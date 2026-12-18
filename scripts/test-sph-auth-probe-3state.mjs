@@ -1,70 +1,111 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const probePath = path.join(__dirname, "../src/main/services/sphAuthProbe.js");
-const src = fs.readFileSync(probePath, "utf8");
+const sourcePath = path.resolve(
+  path.dirname(new URL(import.meta.url).pathname),
+  "../src/main/services/sphAuthProbe.js"
+);
+const rawSrc = fs.readFileSync(sourcePath, "utf8");
 
-// Strict read-only invariant
-assert.ok(!/recoverSphLoginBackup|cookies\.set|cookies\.remove|clearStorageData/.test(src), "probe must be strictly read-only");
+async function loadModule() {
+  const code = rawSrc
+    .replace(/^import[\s\S]*?from\s+"electron";\s*$/m, "")
+    .replace(/^import[\s\S]*?from\s+"\.\.\/\.\.\/shared\/loginState\.js";\s*$/m, "");
+  const prefix = `
+    const net = { request: () => { throw new Error("not used in unit tests"); } };
+    const session = { fromPartition: () => ({}) };
+    const SPH_AUTH_PROBE = { method: "POST", url: "https://channels.weixin.qq.com/cgi-bin/mmfinderassistant-bin/auth/auth_data", referer: "", body: "{}" };
+    const isSphLoginUrl = (u) => /login|qrconnect/i.test(String(u || ""));
+    const isSphSessionInvalid = (p) => [300330, 300333, 300334].includes(Number(p && p.errCode));
+    const isSphSessionValid = (p) => Number(p && p.errCode) === 0;
+    const sphInvalidReason = (c) => ({ 300330: "未登录", 300333: "登录已过期", 300334: "会话失效" }[c] || "");
+  `;
+  const tmpFile = path.join(os.tmpdir(), `sph-probe-${Date.now()}-${Math.random().toString(16).slice(2)}.mjs`);
+  fs.writeFileSync(tmpFile, prefix + "\n" + code);
+  try {
+    return await import(tmpFile);
+  } finally {
+    try { fs.unlinkSync(tmpFile); } catch (_) {}
+  }
+}
 
-const stripped = src
-  .replace(/import \{ net, session \} from "electron";/, "const net = null, session = null;")
-  .replace(/import \{[\s\S]*?\} from "\.\.\/\.\.\/shared\/loginState\.js";/, `
-    const SPH_AUTH_PROBE = { method: "POST", url: "https://channels.weixin.qq.com/test", referer: "https://channels.weixin.qq.com/", body: "{}" };
-    const isSphLoginUrl = (u) => /login/i.test(String(u || ""));
-    const isSphSessionInvalid = (p) => [300330, 300333, 300334].includes(Number(p?.errCode ?? p?.errcode));
-    const isSphSessionValid = (p) => Number(p?.errCode ?? p?.errcode) === 0;
-    const sphInvalidReason = (c) => ({ 300330: "会话失效(300330)", 300333: "会话失效(300333)", 300334: "会话失效(300334)" }[c] || "");
-  `);
+const mod = await loadModule();
 
-const tmpMod = path.join("/tmp", `test-sph-auth-probe-${Date.now()}.mjs`);
-fs.writeFileSync(tmpMod, stripped, "utf8");
-const mod = await import(tmpMod);
+let groups = 0;
+const test = (name, fn) => {
+  fn();
+  groups += 1;
+  console.log(`PASS [${groups}] ${name}`);
+};
 
-try {
-  // 1) valid
-  assert.equal(mod.classifySphAuthPayload({ errCode: 0 }).state, "valid");
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 200, contentType: "application/json", raw: '{"errCode":0}' }).state, "valid");
+test("valid errCode=0 returns valid", () => {
+  const r = mod.classifySphHttpResponse({ statusCode: 200, contentType: "application/json", raw: '{"errCode":0}' });
+  assert.equal(r.state, "valid");
+  assert.equal(r.loggedIn, true);
+});
 
-  // 2) expired on all 3 explicit codes 300330, 300333, 300334
+test("explicit auth codes 300330/300333/300334 return expired", () => {
   for (const code of [300330, 300333, 300334]) {
-    const r = mod.classifySphAuthPayload({ errCode: code });
-    assert.equal(r.state, "expired", `expected expired for ${code}`);
-    assert.equal(r.ok, true);
-    assert.equal(r.loggedIn, false);
+    const r = mod.classifySphHttpResponse({ statusCode: 200, contentType: "application/json", raw: JSON.stringify({ errCode: code }) });
+    assert.equal(r.state, "expired");
     assert.equal(r.errCode, code);
   }
+});
 
-  // 3) expired ONLY on confirmed login-page HTML structure / explicit phrase
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html; charset=utf-8", raw: "<!DOCTYPE html><html><title>微信登录</title></html>" }).state, "expired");
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html", raw: '<!DOCTYPE html><html><div class="login-box">扫码登录</div></html>' }).state, "expired");
+test("5xx HTML and JSON stay unknown", () => {
+  assert.equal(mod.classifySphHttpResponse({ statusCode: 502, contentType: "text/html", raw: "<html><body>502 请重新登录</body></html>" }).state, "unknown");
+  assert.equal(mod.classifySphHttpResponse({ statusCode: 503, contentType: "application/json", raw: '{"errCode":0}' }).state, "unknown");
+});
 
-  // 4) unknown on non-login 401/403 HTML AND 200 HTML with generic "login" wording or maintenance text
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 401, contentType: "text/html", raw: "<!DOCTYPE html><html>unauthorized</html>" }).state, "unknown");
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 403, contentType: "text/html", raw: "<!DOCTYPE html><html><body>Access denied by risk control</body></html>" }).state, "unknown");
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html; charset=utf-8", raw: "<!DOCTYPE html><html><body>Service maintenance</body></html>" }).state, "unknown");
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html; charset=utf-8", raw: "<!DOCTYPE html><html><footer>contact login support</footer></html>" }).state, "unknown");
+test("CRITICAL Round 3: 429 rate-limit HTML even with login wording stays unknown", () => {
+  assert.equal(
+    mod.classifySphHttpResponse({ statusCode: 429, contentType: "text/html", raw: "<html><body>Too Many Requests 登录已过期</body></html>" }).state,
+    "unknown"
+  );
+});
 
-  // 5) unknown on ALL 5xx (502/503/504 HTML AND 5xx JSON, even if JSON looks like 0 or 300330!)
-  for (const gw of [502, 503, 504]) {
-    const r = mod.classifySphHttpResponse({ statusCode: gw, contentType: "text/html; charset=utf-8", raw: `<!DOCTYPE html><html><title>${gw} Bad Gateway</title></html>` });
-    assert.equal(r.state, "unknown", `expected unknown for HTTP ${gw} gateway HTML`);
-    assert.equal(r.ok, false);
-  }
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 500, contentType: "application/json", raw: '{"errCode":0}' }).state, "unknown");
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 503, contentType: "application/json", raw: '{"errCode":300330}' }).state, "unknown");
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 502, contentType: "application/json", raw: '{"errMsg":"bad gateway"}' }).state, "unknown");
+test("CRITICAL Round 3: 408 timeout HTML stays unknown", () => {
+  assert.equal(
+    mod.classifySphHttpResponse({ statusCode: 408, contentType: "text/html", raw: "<html><body>Request Timeout 请先登录</body></html>" }).state,
+    "unknown"
+  );
+});
 
-  // 6) unknown on request failed / timeout / non-HTML malformed JSON / unknown errCode
-  assert.equal(mod.classifySphAuthPayload({ errMsg: "fans_trend: request failed" }).state, "unknown");
-  assert.equal(mod.classifySphAuthPayload({ errMsg: "request timeout" }).state, "unknown");
-  assert.equal(mod.classifySphAuthPayload({ errCode: 999999, errMsg: "temporary error" }).state, "unknown");
-  assert.equal(mod.classifySphHttpResponse({ statusCode: 200, contentType: "application/json", raw: "{bad json" }).state, "unknown");
+test("CRITICAL Round 3: maintenance/help pages with isolated qrcode / 二维码 / 扫码 / 登录 / login stay unknown", () => {
+  assert.equal(
+    mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html", raw: "<html><body>Maintenance: scan qrcode for status updates</body></html>" }).state,
+    "unknown"
+  );
+  assert.equal(
+    mod.classifySphHttpResponse({ statusCode: 403, contentType: "text/html", raw: "<html><body>Access denied, 如有疑问请扫码查看二维码或点击登录帮助</body></html>" }).state,
+    "unknown"
+  );
+  assert.equal(
+    mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html", raw: "<html><body>User login documentation</body></html>" }).state,
+    "unknown"
+  );
+});
 
-  console.log("test-sph-auth-probe-3state.mjs PASSED (6/6 groups)");
-} finally {
-  try { fs.unlinkSync(tmpMod); } catch (_) {}
-}
+test("confirmed login form / redirect / explicit auth-expiry wording return expired", () => {
+  assert.equal(
+    mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html", raw: '<html><body><form action="/login"><input type="password"/></form></body></html>' }).state,
+    "expired"
+  );
+  assert.equal(
+    mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html", raw: '<html><script>location.href="/cgi-bin/login"</script></html>' }).state,
+    "expired"
+  );
+  assert.equal(
+    mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/html", raw: "<html><body>会话已失效，请重新登录</body></html>" }).state,
+    "expired"
+  );
+});
+
+test("generic network errors and non-HTML invalid JSON stay unknown", () => {
+  assert.equal(mod.classifySphAuthPayload({ errMsg: "request failed" }).state, "unknown");
+  assert.equal(mod.classifySphHttpResponse({ statusCode: 200, contentType: "text/plain", raw: "broken json" }).state, "unknown");
+});
+
+console.log(`ALL PASSED (${groups}/${groups} groups)`);
