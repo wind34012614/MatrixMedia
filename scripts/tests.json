@@ -433,6 +433,11 @@
       "name": "blbl-cli-login",
       "file": "scripts/test-blbl-cli-login.mjs",
       "description": "B站 CLI 登录：前置校验、整分区备份回滚、磁盘备份与持久化失败拒返回成功"
+     },
+     {
+      "name": "sph-auth-probe-3state",
+      "file": "scripts/test-sph-auth-probe-3state.mjs",
+      "description": "视频号鉴权三态探测：隔离 5xx/429/408 与非登录二维码维护页"
     }
   ]
 }
