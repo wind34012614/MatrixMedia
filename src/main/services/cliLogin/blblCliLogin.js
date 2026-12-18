@@ -45,6 +45,56 @@ export async function hasBilibiliSession(partition) {
   return hasSessData && hasUserId;
 }
 
+/**
+ * 备份当前 partition 下 B站 相关 Cookie（用于 --force 登录失败/超时/中断时无损恢复）。
+ */
+export async function snapshotBilibiliCookies(ses) {
+  if (!ses || !ses.cookies || typeof ses.cookies.get !== "function") return [];
+  const all = await ses.cookies.get({ url: BILIBILI_ORIGIN });
+  return Array.isArray(all) ? all.map((c) => ({ ...c })) : [];
+}
+
+/**
+ * 恢复先前备份的 B站 Cookie 到 session，并刷盘。
+ */
+export async function restoreBilibiliCookies(ses, backupCookies) {
+  if (!ses || !ses.cookies || typeof ses.cookies.set !== "function") return 0;
+  if (!Array.isArray(backupCookies) || backupCookies.length === 0) return 0;
+  let restored = 0;
+  for (const c of backupCookies) {
+    if (!c || !c.name) continue;
+    const host = String(c.domain || "member.bilibili.com").replace(/^\./, "");
+    const url = (c.secure ? "https://" : "http://") + host + (c.path || "/");
+    const details = {
+      url,
+      name: c.name,
+      value: c.value || "",
+      path: c.path || "/",
+      secure: Boolean(c.secure),
+      httpOnly: Boolean(c.httpOnly),
+    };
+    if (c.domain && !c.hostOnly) details.domain = c.domain;
+    if (c.expirationDate != null && Number.isFinite(Number(c.expirationDate))) {
+      details.expirationDate = Number(c.expirationDate);
+    }
+    if (c.sameSite) details.sameSite = c.sameSite;
+    try {
+      await ses.cookies.set(details);
+      restored += 1;
+    } catch (_) {
+      // 忽略单条恢复失败，尽量恢复其余 Cookie
+    }
+  }
+  if (typeof ses.cookies.flushStore === "function") {
+    try {
+      await ses.cookies.flushStore();
+    } catch (_) {
+      // 忽略
+    }
+  }
+  return restored;
+}
+
 const BILIBILI_QR_CAPTURE_SCRIPT = `(function () {
   var selectors = [
     '.login-scan-box img',
@@ -195,15 +245,9 @@ export async function runBilibiliCliLogin({
 
   const part = normalizeBilibiliPartition(partition);
 
-  if (force) {
-    try {
-      const ses = electronSession.fromPartition(part);
-      await ses.clearStorageData({ storages: ["cookies"] });
-      await ses.cookies.flushStore();
-    } catch (e) {
-      console.warn("清理旧 B站 Cookie 失败:", e.message);
-    }
-  } else if (await hasBilibiliSession(part)) {
+  let backupCookies = [];
+  let forceCleared = !force;
+  if (!force && await hasBilibiliSession(part)) {
     console.log("哔哩哔哩：当前 partition 已存在登录 Cookie（SESSDATA + DedeUserID），无需再次登录。");
     return 0;
   }
@@ -243,6 +287,13 @@ export async function runBilibiliCliLogin({
           const ses = electronSession.fromPartition(part);
           await ses.cookies.flushStore();
           ses.flushStorageData();
+        } catch (_) {
+          // 忽略
+        }
+      } else if (forceCleared && backupCookies.length > 0) {
+        try {
+          const ses = electronSession.fromPartition(part);
+          await restoreBilibiliCookies(ses, backupCookies);
         } catch (_) {
           // 忽略
         }
@@ -329,6 +380,29 @@ export async function runBilibiliCliLogin({
         return;
       }
 
+      // 仅在参数校验、浏览器连接、页面加载全部成功后才清理 --force 旧会话；
+      // 清理前先快照备份；若清理失败则直接 fail-closed 返回，绝不把旧 Cookie 误判为新登录成功。
+      if (force) {
+        try {
+          const ses = electronSession.fromPartition(part);
+          backupCookies = await snapshotBilibiliCookies(ses);
+          await ses.clearStorageData({ storages: ["cookies"] });
+          await ses.cookies.flushStore();
+          forceCleared = true;
+        } catch (e) {
+          console.error("清理旧 B站 Cookie 失败，已中止 --force 重登（保留原有会话）:", e.message);
+          finish(1, {});
+          return;
+        }
+        try {
+          await win.loadURL(cfg.index);
+        } catch (err) {
+          console.error("清理旧会话后重新加载哔哩哔哩登录页失败:", err);
+          finish(1, {});
+          return;
+        }
+      }
+
       if (show) {
         win.show();
         win.focus();
@@ -359,6 +433,7 @@ export async function runBilibiliCliLogin({
       }
 
       pollTimer = setInterval(() => {
+        if (!forceCleared) return;
         hasBilibiliSession(part)
           .then((ok) => {
             if (ok && !settled) {
