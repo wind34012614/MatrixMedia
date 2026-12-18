@@ -19,6 +19,7 @@ const DEFAULT_TIMEOUT_MS = 12000;
 export const EXPLICIT_SPH_AUTH_EXPIRED_CODES = new Set([300330, 300333, 300334]);
 
 const HTML_BODY_RE = /^\s*(?:<!doctype\s+html|<html\b)/i;
+const CONFIRMED_LOGIN_HTML_RE = /(?:login|qrcode|qrconnect|扫码|请先登录|请重新登录|微信登录)/i;
 const NETWORK_OR_TRANSIENT_RE = /\b(?:request\s+failed|network|timeout|timed?\s*out|econnreset|econnrefused|enotfound|fetch\s+failed)\b/i;
 const EXPLICIT_AUTH_MESSAGE_RE = /(?:未登录|登录已?过期|会话已?失效|请重新扫码|请先登录|session\s*(?:expired|invalid)|auth\s*(?:failed|expired|invalid)|need\s*login|please\s*login|login\s*required)/i;
 
@@ -93,12 +94,31 @@ export function classifySphAuthPayload(payload) {
 export function classifySphHttpResponse({ statusCode = 0, contentType = "", raw = "" } = {}) {
   const ct = String(contentType || "");
   const body = String(raw || "");
-  if (/text\/html/i.test(ct) || HTML_BODY_RE.test(body)) {
+  // 优先隔离所有 5xx 服务端/网关故障（无论返回 HTML 还是 JSON），一律按 unknown 处理，绝不误报过期或有效
+  if (statusCode >= 500) {
     return {
-      state: "expired",
-      ok: true,
-      loggedIn: false,
-      reason: "视频号会话已失效（返回登录页）",
+      state: "unknown",
+      ok: false,
+      reason: `服务端异常 (status=${statusCode})`,
+    };
+  }
+  if (/text\/html/i.test(ct) || HTML_BODY_RE.test(body)) {
+    const confirmedLogin =
+      statusCode === 401 ||
+      statusCode === 403 ||
+      CONFIRMED_LOGIN_HTML_RE.test(body);
+    if (confirmedLogin) {
+      return {
+        state: "expired",
+        ok: true,
+        loggedIn: false,
+        reason: "视频号会话已失效（返回登录页）",
+      };
+    }
+    return {
+      state: "unknown",
+      ok: false,
+      reason: `返回非预期 HTML（未确认登录页, status=${statusCode}）`,
     };
   }
   let payload = null;
@@ -110,16 +130,6 @@ export function classifySphHttpResponse({ statusCode = 0, contentType = "", raw 
       ok: false,
       reason: `响应非 JSON (status=${statusCode})`,
     };
-  }
-  if (statusCode >= 500 && !isSphSessionValid(payload)) {
-    const code = extractErrCode(payload);
-    if (code === undefined || !EXPLICIT_SPH_AUTH_EXPIRED_CODES.has(code)) {
-      return {
-        state: "unknown",
-        ok: false,
-        reason: `服务端异常 (status=${statusCode})`,
-      };
-    }
   }
   return classifySphAuthPayload(payload);
 }
