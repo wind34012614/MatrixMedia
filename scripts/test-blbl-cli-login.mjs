@@ -76,6 +76,9 @@ try {
   const store = new Map();
   let clearCalls = 0;
   let clearShouldFail = false;
+  let flushShouldFail = false;
+  let setShouldFail = false;
+  let lastGetFilter = null;
   const getJar = (part) => {
     if (!store.has(part)) store.set(part, []);
     return store.get(part);
@@ -83,13 +86,16 @@ try {
   globalThis.__mmMockSession = {
     fromPartition: (part) => ({
       cookies: {
-        get: async () => getJar(part).map((c) => ({ ...c })),
+        get: async (filter) => { lastGetFilter = filter; return getJar(part).map((c) => ({ ...c })); },
         set: async (details) => {
+          if (setShouldFail) throw new Error("mock restore set failed");
           const jar = getJar(part).filter((c) => c.name !== details.name);
           jar.push({ ...details });
           store.set(part, jar);
         },
-        flushStore: async () => {},
+        flushStore: async () => {
+          if (flushShouldFail) throw new Error("mock flush failed");
+        },
       },
       clearStorageData: async () => {
         clearCalls += 1;
@@ -160,7 +166,38 @@ try {
   assert.equal(clearCalls, 1);
   assert.equal(await mod.hasBilibiliSession(p), true, "--force timeout must restore backup cookies");
 
-  console.log("test-blbl-cli-login.mjs PASSED (8/8 checks)");
+  // 9) 整分区备份与整分区清理范围一致（get({})），包含同分区其他域 Cookie
+  const mixedCookies = [
+    ...validCookies,
+    { name: "OTHER_DOMAIN_CK", value: "keep-me", domain: ".passport.bilibili.com", path: "/", secure: true },
+  ];
+  store.set(p, mixedCookies.map((c) => ({ ...c })));
+  const snap = await mod.snapshotBilibiliCookies(globalThis.__mmMockSession.fromPartition(p));
+  assert.deepEqual(lastGetFilter, {}, "snapshot must query whole partition ({}) to match clearStorageData");
+  assert.equal(snap.length, 3, "snapshot must retain all cookies in the partition");
+
+  // 10) clearStorageData 成功后 flushStore 抛错：forceCleared 必须已置真并恢复旧会话
+  clearCalls = 0;
+  clearShouldFail = false;
+  flushShouldFail = true;
+  setShouldFail = false;
+  store.set(p, mixedCookies.map((c) => ({ ...c })));
+  const rcFlushFail = await mod.runBilibiliCliLogin({ partition: p, terminalQr: false, saveQrPngPath: "/tmp/q.png", timeoutMs: 2000, force: true });
+  assert.equal(rcFlushFail, 1, "flushStore failure after clear must return exit code 1");
+  assert.equal(clearCalls, 1);
+  assert.equal(await mod.hasBilibiliSession(p), true, "cookies must be restored if flushStore fails after clearStorageData");
+  assert.equal(store.get(p).length, 3, "non-member.bilibili.com cookie must also be restored");
+
+  // 11) 恢复阶段失败：set 抛错时仍须安全退出（无未捕获异常）并返回非 0
+  clearCalls = 0;
+  clearShouldFail = false;
+  flushShouldFail = false;
+  setShouldFail = true;
+  store.set(p, validCookies.map((c) => ({ ...c })));
+  const rcRestoreFail = await mod.runBilibiliCliLogin({ partition: p, terminalQr: false, saveQrPngPath: "/tmp/q.png", timeoutMs: 100, force: true });
+  assert.equal(rcRestoreFail, 3, "restore failure on timeout must still settle cleanly with exit code 3");
+
+  console.log("test-blbl-cli-login.mjs PASSED (11/11 checks)");
 } finally {
   for (const f of tmpFiles) {
     try { fs.unlinkSync(f); } catch (_) {}
