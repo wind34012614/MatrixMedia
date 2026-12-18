@@ -49,9 +49,11 @@ const FETCH_HELPER = `
         const bodyLower = trimmed.slice(0, 4096).toLowerCase();
         const isGateway = status >= 500;
         const isRateLimit = status === 429;
+        // 仅凭可确认的登录表单、密码输入框、登录跳转、明确登录容器或明确掉登文案判定登录失效；
+        // 绝不凭孤立词（qrcode / 二维码 / 扫码 / passport / 微信登录 / login）误判 403/200 维护页。
         const hasExplicitLoginSignal =
           status === 401 ||
-          /(?:passport|qrconnect|qrcode|扫码登录|微信登录|请先登录|请重新登录|登录已过期|id=["']?login|class=["'][^"']*login-?(?:page|box|form|qr))/i.test(bodyLower);
+          /(?:action=["'][^"']*(?:\\/login|\\/signin|passport\\.)|<input[^>]+type=["']password["']|(?:location\\.href|window\\.location(?:\\.href)?|http-equiv=["']refresh["'][^>]+url)\\s*=\\s*["']?[^;"']*(?:\\/login|\\/cgi-bin\\/login|connect\\/qrconnect|passport\\.)|id=["'](?:login[-_]?form|login[-_]?box|qrcode[-_]?login)["']|class=["'][^"']*(?:login-(?:page|box|form|container|qrcode)|qr-login-box)|请先登录|请重新登录|登录已过期|会话已失效|扫码登录已失效)/i.test(bodyLower);
         let code;
         let msg;
         if (isGateway) {

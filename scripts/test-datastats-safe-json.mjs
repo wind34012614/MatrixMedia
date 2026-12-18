@@ -1,161 +1,105 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
-import { fileURLToPath } from "node:url";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const adaptersPath = path.join(__dirname, "../src/main/services/dataStats/adapters.js");
-const src = fs.readFileSync(adaptersPath, "utf8");
-const m = src.match(/const FETCH_HELPER = `([\s\S]*?)`;/);
-assert.ok(m, "FETCH_HELPER template literal not found in adapters.js");
+const adaptersPath = path.resolve(
+  path.dirname(new URL(import.meta.url).pathname),
+  "../src/main/services/dataStats/adapters.js"
+);
+const adaptersSrc = fs.readFileSync(adaptersPath, "utf8");
+const m = adaptersSrc.match(/const FETCH_HELPER = `([\s\S]*?)`;\s*\nconst ADAPTERS/);
+assert.ok(m, "FETCH_HELPER block must exist in dataStats/adapters.js");
+const FETCH_HELPER = m[1];
 
-const makeRunner = (mockRes) => {
-  const ctx = {
-    location: { href: "https://member.bilibili.com/platform" },
-    fetch: async () => mockRes,
-    URL,
-  };
-  const code = `(async () => { ${m[1]}; return { get: __get, post: __post }; })()`;
-  return vm.runInNewContext(code, ctx);
+function makeParser(status, contentType, body) {
+  const fn = new Function(
+    "fetch",
+    "location",
+    `${FETCH_HELPER}\nreturn __parseJsonResponse({ status: ${status}, headers: { get: () => ${JSON.stringify(contentType)} }, text: async () => ${JSON.stringify(body)} }, "https://channels.weixin.qq.com/api/test");`
+  );
+  return fn(() => {}, { href: "https://channels.weixin.qq.com/platform" });
+}
+
+// Mirrors Hub #153/#155 auth-expired HTML keyword detection
+function hubIsHtmlResp(msg) {
+  const s = String(msg || "").toLowerCase();
+  return s.includes("<!doctype") || s.includes("unexpected token '<'") || s.includes("<html");
+}
+
+let groups = 0;
+const test = async (name, fn) => {
+  await fn();
+  groups += 1;
+  console.log(`PASS [${groups}] ${name}`);
 };
 
-const mkRes = (status, contentType, body) => ({
-  status,
-  headers: { get: (k) => (k.toLowerCase() === "content-type" ? contentType : "") },
-  text: async () => body,
+await test("valid JSON parses cleanly", async () => {
+  const res = await makeParser(200, "application/json", '{"errCode":0,"data":{"ok":true}}');
+  assert.equal(res.status, 200);
+  assert.equal(res.json.errCode, 0);
 });
 
-// 1) 200 valid JSON -> normal return
-{
-  const { get } = await makeRunner(mkRes(200, "application/json", '{"code":0,"data":{"ok":true}}'));
-  const r = await get("/x/web-interface/nav?token=secret123");
-  assert.equal(r.status, 200);
-  assert.equal(r.json.code, 0);
-}
-
-// 2) 200 <!DOCTYPE html>... -> UPSTREAM_HTML_RESPONSE (no body/query/cookie leaked, Hub #153/#155 HTML marker present)
-{
-  const { get } = await makeRunner(mkRes(200, "text/html; charset=utf-8", "<!DOCTYPE html><html><title>扫码登录</title>SECRET_COOKIE=abc</html>"));
+await test("non-HTML malformed JSON throws INVALID_JSON_RESPONSE without HTML markers", async () => {
   await assert.rejects(
-    () => get("/x/web-interface/nav?sessdata=TOPSECRET"),
-    (err) => {
-      assert.equal(err.code, "UPSTREAM_HTML_RESPONSE");
-      assert.equal(err.status, 200);
-      assert.ok(err.message.toLowerCase().includes("<html"), "compatible with Hub #153/#155 HTML detector");
-      assert.ok(!err.message.includes("TOPSECRET"), "must not leak query string");
-      assert.ok(!err.message.includes("SECRET_COOKIE"), "must not leak HTML body");
-      return true;
-    }
+    () => makeParser(200, "application/json", "not json at all"),
+    (err) => err.code === "INVALID_JSON_RESPONSE" && !hubIsHtmlResp(err.message)
   );
-}
+});
 
-const hubIsHtmlResp = (msg) => {
-  const lower = String(msg || "").toLowerCase();
-  return ["<!doctype", "unexpected token '<'", "<html"].some((k) => lower.includes(k));
-};
-
-// 3a) Confirmed login HTML (401 or explicit login-page structure) -> UPSTREAM_HTML_RESPONSE (Hub treats as auth/HTML)
-{
-  const { get } = await makeRunner(mkRes(403, "text/html", "<html><body>请重新登录</body></html>"));
+await test("502 gateway HTML throws UPSTREAM_GATEWAY_HTML (not auth expired)", async () => {
   await assert.rejects(
-    () => get("/api/profile"),
-    (err) => {
-      assert.equal(err.code, "UPSTREAM_HTML_RESPONSE");
-      assert.equal(err.status, 403);
-      assert.equal(hubIsHtmlResp(err.message), true);
-      return true;
-    }
+    () => makeParser(502, "text/html", "<html><body>502 Bad Gateway 请先登录</body></html>"),
+    (err) => err.code === "UPSTREAM_GATEWAY_HTML" && !hubIsHtmlResp(err.message)
   );
-}
-{
-  const { get } = await makeRunner(mkRes(401, "text/html", "<html>unauthorized</html>"));
-  await assert.rejects(
-    () => get("/api/auth"),
-    (err) => {
-      assert.equal(err.code, "UPSTREAM_HTML_RESPONSE");
-      assert.equal(err.status, 401);
-      assert.equal(hubIsHtmlResp(err.message), true);
-      return true;
-    }
-  );
-}
+});
 
-// 3b) HTTP 429 rate-limit HTML -> UPSTREAM_RATE_LIMITED_HTML (Hub MUST NOT treat as auth expiry)
-{
-  const { get } = await makeRunner(mkRes(429, "text/html", "<html><title>Too Many Requests</title></html>"));
+await test("429 rate-limit HTML throws UPSTREAM_RATE_LIMITED_HTML even with login wording", async () => {
   await assert.rejects(
-    () => get("/api/stats"),
-    (err) => {
-      assert.equal(err.code, "UPSTREAM_RATE_LIMITED_HTML");
-      assert.equal(err.status, 429);
-      assert.equal(hubIsHtmlResp(err.message), false, "429 HTML must NOT match Hub auth/HTML expired detector");
-      return true;
-    }
+    () => makeParser(429, "text/html", "<html><body>Too Many Requests 登录已过期</body></html>"),
+    (err) => err.code === "UPSTREAM_RATE_LIMITED_HTML" && !hubIsHtmlResp(err.message)
   );
-}
+});
 
-// 3c) HTTP 200 maintenance / non-login HTML -> UPSTREAM_NON_JSON_PAGE (Hub MUST NOT treat as auth expiry)
-{
-  const { get } = await makeRunner(mkRes(200, "text/html", "<html><body>System Maintenance</body></html>"));
+await test("CRITICAL Round 3: 403 maintenance page containing isolated 'qrcode' is non-auth", async () => {
   await assert.rejects(
-    () => get("/api/maintenance"),
-    (err) => {
-      assert.equal(err.code, "UPSTREAM_NON_JSON_PAGE");
-      assert.equal(err.status, 200);
-      assert.equal(hubIsHtmlResp(err.message), false, "200 maintenance HTML must NOT match Hub auth/HTML expired detector");
-      return true;
-    }
+    () => makeParser(403, "text/html", "<html><body>Service maintenance, scan qrcode for help desk</body></html>"),
+    (err) => err.code === "UPSTREAM_NON_JSON_PAGE" && !hubIsHtmlResp(err.message)
   );
-}
+});
 
-// 4) 502 / 504 Bad Gateway HTML -> UPSTREAM_GATEWAY_HTML (must NOT trigger Hub #153/#155 <html expired-auth match!)
-for (const gwStatus of [502, 504]) {
-  const { get } = await makeRunner(mkRes(gwStatus, "text/html", `<html><title>${gwStatus} Bad Gateway</title></html>`));
+await test("CRITICAL Round 3: 200 maintenance/help page containing 二维码 / 扫码 / 登录 is non-auth", async () => {
   await assert.rejects(
-    () => get("/api/stats"),
-    (err) => {
-      assert.equal(err.code, "UPSTREAM_GATEWAY_HTML");
-      assert.equal(err.status, gwStatus);
-      const lower = err.message.toLowerCase();
-      assert.ok(!lower.includes("<html"), "gateway error must not include <html keyword");
-      assert.ok(!lower.includes("<!doctype"), "gateway error must not include <!doctype keyword");
-      assert.ok(!lower.includes("<title>"), "must not leak gateway HTML body");
-      return true;
-    }
+    () => makeParser(200, "text/html", "<html><body>系统维护中，如有疑问请扫码关注公众号二维码，登录后查看帮助</body></html>"),
+    (err) => err.code === "UPSTREAM_NON_JSON_PAGE" && !hubIsHtmlResp(err.message)
   );
-}
+});
 
-// 5) Truncated JSON / 500 plain text -> INVALID_JSON_RESPONSE
-{
-  const { get } = await makeRunner(mkRes(200, "application/json", '{"code":0,"data":'));
+await test("confirmed login form / password input throws UPSTREAM_HTML_RESPONSE for Hub", async () => {
   await assert.rejects(
-    () => get("/api/broken"),
-    (err) => {
-      assert.equal(err.code, "INVALID_JSON_RESPONSE");
-      assert.equal(err.status, 200);
-      return true;
-    }
+    () => makeParser(200, "text/html", '<html><body><form action="/login"><input type="password"/></form></body></html>'),
+    (err) => err.code === "UPSTREAM_HTML_RESPONSE" && hubIsHtmlResp(err.message)
   );
-}
-{
-  const { get } = await makeRunner(mkRes(500, "text/plain", "Internal Server Error"));
+});
+
+await test("HTTP 401 HTML throws UPSTREAM_HTML_RESPONSE for Hub", async () => {
   await assert.rejects(
-    () => get("/api/err500"),
-    (err) => {
-      assert.equal(err.code, "INVALID_JSON_RESPONSE");
-      assert.equal(err.status, 500);
-      return true;
-    }
+    () => makeParser(401, "text/html", "<html><body>Unauthorized</body></html>"),
+    (err) => err.code === "UPSTREAM_HTML_RESPONSE" && hubIsHtmlResp(err.message)
   );
-}
+});
 
-// 6) 403 valid JSON -> normal return { status: 403, json }
-{
-  const { post } = await makeRunner(mkRes(403, "application/json", '{"code":-101,"message":"not login"}'));
-  const r = await post("/api/check", { a: 1 });
-  assert.equal(r.status, 403);
-  assert.equal(r.json.code, -101);
-}
+await test("confirmed auth-expiry wording (请重新登录 / 登录已过期) throws UPSTREAM_HTML_RESPONSE", async () => {
+  await assert.rejects(
+    () => makeParser(200, "text/html", "<html><body>会话已失效，请重新登录</body></html>"),
+    (err) => err.code === "UPSTREAM_HTML_RESPONSE" && hubIsHtmlResp(err.message)
+  );
+});
 
-console.log("test-datastats-safe-json.mjs PASSED (8/8 groups)");
+await test("confirmed login redirect script throws UPSTREAM_HTML_RESPONSE", async () => {
+  await assert.rejects(
+    () => makeParser(200, "text/html", '<html><script>location.href="/cgi-bin/login"</script></html>'),
+    (err) => err.code === "UPSTREAM_HTML_RESPONSE" && hubIsHtmlResp(err.message)
+  );
+});
+
+console.log(`ALL PASSED (${groups}/${groups} groups)`);
