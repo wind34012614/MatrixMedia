@@ -46,8 +46,13 @@ const FETCH_HELPER = `
       return { status, json: JSON.parse(trimmed) };
     } catch (_) {
       if (isHtml) {
-        const err = new Error("UPSTREAM_HTML_RESPONSE: HTTP " + status + " at " + path + " (expected JSON, received HTML)");
-        err.code = "UPSTREAM_HTML_RESPONSE";
+        const isGateway = status >= 500;
+        const code = isGateway ? "UPSTREAM_GATEWAY_HTML" : "UPSTREAM_HTML_RESPONSE";
+        const msg = isGateway
+          ? code + ": HTTP " + status + " at " + path + " (gateway error, non-auth)"
+          : code + ": HTTP " + status + " at " + path + " (expected JSON, received <html response)";
+        const err = new Error(msg);
+        err.code = code;
         err.status = status;
         err.path = path;
         throw err;
