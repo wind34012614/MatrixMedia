@@ -50,7 +50,8 @@ export async function hasBilibiliSession(partition) {
  */
 export async function snapshotBilibiliCookies(ses) {
   if (!ses || !ses.cookies || typeof ses.cookies.get !== "function") return [];
-  const all = await ses.cookies.get({ url: BILIBILI_ORIGIN });
+  // 与整分区 clearStorageData({ storages: ["cookies"] }) 范围保持一致，备份整分区 Cookie
+  const all = await ses.cookies.get({});
   return Array.isArray(all) ? all.map((c) => ({ ...c })) : [];
 }
 
@@ -293,9 +294,14 @@ export async function runBilibiliCliLogin({
       } else if (forceCleared && backupCookies.length > 0) {
         try {
           const ses = electronSession.fromPartition(part);
-          await restoreBilibiliCookies(ses, backupCookies);
-        } catch (_) {
-          // 忽略
+          const restored = await restoreBilibiliCookies(ses, backupCookies);
+          if (restored < backupCookies.length) {
+            console.error(
+              `警告: 仅恢复了 ${restored}/${backupCookies.length} 条旧 B站 Cookie，请检查会话状态。`
+            );
+          }
+        } catch (e) {
+          console.error("恢复旧 B站 Cookie 失败:", (e && e.message) || String(e));
         }
       }
 
@@ -387,8 +393,9 @@ export async function runBilibiliCliLogin({
           const ses = electronSession.fromPartition(part);
           backupCookies = await snapshotBilibiliCookies(ses);
           await ses.clearStorageData({ storages: ["cookies"] });
-          await ses.cookies.flushStore();
+          // clearStorageData 成功后立即置真，确保后续 flushStore 抛错时失败出口仍能恢复旧会话
           forceCleared = true;
+          await ses.cookies.flushStore();
         } catch (e) {
           console.error("清理旧 B站 Cookie 失败，已中止 --force 重登（保留原有会话）:", e.message);
           finish(1, {});
