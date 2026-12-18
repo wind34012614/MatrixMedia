@@ -23,9 +23,72 @@ const DAY_MS = 86400000;
 
 /** 页面内 fetch 公共封装（每个脚本开头注入） */
 const FETCH_HELPER = `
+  const __safeUrlPath = (url) => {
+    try {
+      return new URL(String(url), location.href).pathname;
+    } catch (_) {
+      return String(url || "").split("?")[0].split("#")[0] || "/";
+    }
+  };
+  const __parseJsonResponse = async (res, url) => {
+    const status = res.status;
+    const contentType = String((res.headers && res.headers.get && res.headers.get("content-type")) || "").toLowerCase();
+    const text = await res.text();
+    const trimmed = String(text || "").trimStart();
+    const prefix = trimmed.slice(0, 64).toLowerCase();
+    const path = __safeUrlPath(url);
+    const isHtml =
+      contentType.includes("text/html") ||
+      prefix.startsWith("<!doctype") ||
+      prefix.startsWith("<html") ||
+      prefix.startsWith("<");
+    try {
+      return { status, json: JSON.parse(trimmed) };
+    } catch (_) {
+      if (isHtml) {
+        const bodyLower = trimmed.slice(0, 4096).toLowerCase();
+        const isGateway = status >= 500;
+        const isRateLimit = status === 429;
+        const isTimeout = status === 408;
+        // 仅凭可确认的登录表单、密码输入框、登录跳转、明确登录容器或明确掉登文案判定登录失效；
+        // 绝不凭孤立词（qrcode / 二维码 / 扫码 / passport / 微信登录 / login）误判 403/200 维护页。
+        const hasExplicitLoginSignal =
+          status === 401 ||
+          /(?:action=["'][^"']*(?:\\/login|\\/signin|passport\\.)|<input[^>]+type=["']password["']|(?:location\\.href|window\\.location(?:\\.href)?|http-equiv=["']refresh["'][^>]+url)\\s*=\\s*["']?[^;"']*(?:\\/login|\\/cgi-bin\\/login|connect\\/qrconnect|passport\\.)|id=["'](?:login[-_]?form|login[-_]?box|qrcode[-_]?login)["']|class=["'][^"']*(?:login-(?:page|box|form|container|qrcode)|qr-login-box)|请先登录|请重新登录|登录已过期|会话已失效|扫码登录已失效)/i.test(bodyLower);
+        let code;
+        let msg;
+        if (isGateway) {
+          code = "UPSTREAM_GATEWAY_HTML";
+          msg = code + ": HTTP " + status + " at " + path + " (gateway error, non-auth)";
+        } else if (isRateLimit) {
+          code = "UPSTREAM_RATE_LIMITED_HTML";
+          msg = code + ": HTTP " + status + " at " + path + " (rate limited, non-auth)";
+        } else if (isTimeout) {
+          code = "UPSTREAM_TIMEOUT_HTML";
+          msg = code + ": HTTP " + status + " at " + path + " (request timeout, non-auth)";
+        } else if (hasExplicitLoginSignal) {
+          code = "UPSTREAM_HTML_RESPONSE";
+          msg = code + ": HTTP " + status + " at " + path + " (expected JSON, received <html response)";
+        } else {
+          code = "UPSTREAM_NON_JSON_PAGE";
+          msg = code + ": HTTP " + status + " at " + path + " (unexpected non-login page, non-auth)";
+        }
+        const err = new Error(msg);
+        err.code = code;
+        err.status = status;
+        err.path = path;
+        throw err;
+      }
+      const err = new Error("INVALID_JSON_RESPONSE: HTTP " + status + " at " + path + " (non-HTML invalid JSON)");
+      err.code = "INVALID_JSON_RESPONSE";
+      err.status = status;
+      err.path = path;
+      throw err;
+    }
+  };
   const __get = async (url) => {
     const res = await fetch(url, { headers: { accept: "application/json, text/plain, */*" }, credentials: "include" });
-    return { status: res.status, json: JSON.parse(await res.text()) };
+    return __parseJsonResponse(res, url);
   };
   const __post = async (url, body) => {
     const res = await fetch(url, {
@@ -34,7 +97,7 @@ const FETCH_HELPER = `
       credentials: "include",
       body: JSON.stringify(body),
     });
-    return { status: res.status, json: JSON.parse(await res.text()) };
+    return __parseJsonResponse(res, url);
   };
   const __sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const __num = (v) => Number(v) || 0;
