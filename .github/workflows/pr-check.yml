@@ -48,4 +48,18 @@ jobs:
           #     toutiao-stats
           #   数据趋势日视图：缺日补齐（前一日数值 + 空心点标记）：
           #     stats-trend
+          node scripts/run-tests.js \
+            publish-abnormal publish-failure-queue publish-draft-args publish-article-args \
+            publish-skipped-exit stale-publish-reconcile publish-window-reveal upload-timeouts dy-upload-failure \
+            dy-dual-cover-slot \
+            native-schedule native-schedule-batch native-schedule-guard native-schedule-service dy-native-schedule sph-native-schedule \
+            server-request-guard \
+            sidebar-item-methods \
+            pushdata-dedupe history-status history-args publish-history-csv \
+            cover-compat blbl-cover sph-cover-dialog ks-description ks-no-download dy-description \
+            video-metadata-tags sph-video-product sph-video-drama sph-video-series sph-entity-options \
+            dy-link-options dy-ks-link-options dy-product-link dy-product-input \
+            ks-product-link product-publish-gates get-status-publish-status \
+            fail-screenshot fail-screenshot-timeout puppeteer-cancel \
+            toutiao-stats stats-trend
           node -e "const fs=require('fs'),cp=require('child_process'); for (const f of fs.readdirSync('scripts').filter(n=>n.startsWith('test-')&&n.endsWith('.mjs')).sort()) { console.log('=== Running',f,'==='); const r=cp.spawnSync(process.execPath,['scripts/'+f],{stdio:'inherit'}); if (r.status!==0) process.exit(r.status||1); }"
