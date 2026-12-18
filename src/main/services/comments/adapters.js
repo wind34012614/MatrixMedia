@@ -324,6 +324,7 @@ const COMMENTS_ADAPTERS = {
   ${FETCH_HELPER}
   const LIMIT = ${limit};
   const TARGET_WORK = ${JSON.stringify(targetWork)};
+  const TARGET_IS_ID = /^\\d{6,}$/.test(TARGET_WORK);
   const out = { comments: [], extra: {} };
   const sniffed = () => (window.__mmSniffed || []).filter(
     (x) => x.url && x.url.indexOf("/comment/list/select") !== -1 && x.json
@@ -338,7 +339,7 @@ const COMMENTS_ADAPTERS = {
         const id = String(c.cid || "");
         const wid = c.aweme_id != null ? String(c.aweme_id) : "";
         if (wid) awemeIds.add(wid);
-        if (TARGET_WORK) {
+        if (TARGET_WORK && TARGET_IS_ID) {
           if (wid !== TARGET_WORK) continue;
           targetMatched = true;
         }
@@ -400,7 +401,8 @@ const COMMENTS_ADAPTERS = {
   out.extra.awemeIds = [...awemeIds].slice(0, 20);
   if (TARGET_WORK) {
     out.extra.targetWorkId = TARGET_WORK;
-    if (!targetMatched) {
+    out.extra.targetMode = TARGET_IS_ID ? "id" : "title";
+    if (TARGET_IS_ID && !targetMatched) {
       out.extra.target_not_matched = true;
     }
   }
@@ -551,19 +553,27 @@ const COMMENTS_ADAPTERS = {
   let verifyList;
   let directTargetFallback = false;
   if (TARGET_WORK) {
+    const isIdQuery = /^\\d{6,}$/.test(TARGET_WORK) || /^export/i.test(TARGET_WORK);
     out.extra.targetWorkId = TARGET_WORK;
+    out.extra.targetMode = isIdQuery ? "id" : "title";
     const matched = feeds.filter((p) => {
       const oid = p.objectId != null ? String(p.objectId) : "";
       const eid = p.exportId != null ? String(p.exportId) : "";
-      return oid === TARGET_WORK || eid === TARGET_WORK;
+      const title = String(((p.desc || {}).description) || "");
+      return isIdQuery
+        ? (oid === TARGET_WORK || eid === TARGET_WORK)
+        : title.includes(TARGET_WORK);
     });
     out.extra.targetCount = matched.length;
     out.extra.targetMatchedInFeeds = matched.length > 0;
     if (matched.length > 0) {
       verifyList = matched;
-    } else {
+    } else if (isIdQuery) {
       directTargetFallback = true;
       verifyList = [{ objectId: TARGET_WORK, exportId: TARGET_WORK, desc: { description: "" } }];
+    } else {
+      verifyList = [];
+      out.extra.target_not_matched = true;
     }
   } else {
     const targets = feeds.filter((p) => (__numOrNull(p.commentCount) || 0) > 0);
@@ -599,8 +609,12 @@ const COMMENTS_ADAPTERS = {
         seen.add(id);
         const rawCt = __numOrNull(c.createTime != null ? c.createTime : c.create_time);
         const createTime = rawCt == null ? null : (rawCt < 1e12 ? rawCt * 1000 : rawCt);
+        const oidStr = feed.objectId != null ? String(feed.objectId) : "";
+        const eidStr = feed.exportId != null ? String(feed.exportId) : "";
         out.comments.push({
           workId,
+          objectId: oidStr || workId,
+          exportId: eidStr || exportId,
           workTitle: feedTitle,
           commentId: id,
           content: String(c.content || c.commentContent || c.text || ""),
