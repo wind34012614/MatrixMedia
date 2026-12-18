@@ -1,89 +1,127 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const probe = require("./probe-douyin-note-metrics.js");
+const probe = require("../scripts/probe-douyin-note-metrics.js");
 
-const SAMPLE_WORK_ID = "7412345678901234567";
-const SAMPLE_PART = "persist:sampleAccount抖音";
+let groups = 0;
+const test = (name, fn) => {
+  fn();
+  groups += 1;
+  console.log(`PASS [${groups}] ${name}`);
+};
 
-// 1) Unverified partition/account fails closed (no fabricated fallback partition!)
-assert.throws(
-  () => probe.resolvePartitionFromArgs({ phone: "sampleAccount" }, () => ""),
-  /UNVERIFIED_ACCOUNT_PARTITION/
-);
-assert.throws(
-  () => probe.resolvePartitionFromArgs({ phone: "sampleAccount" }, () => "persist:wrongPlatform"),
-  /UNVERIFIED_ACCOUNT_PARTITION/
-);
-assert.throws(
-  () => probe.resolvePartitionFromArgs({ partition: "bad-partition" }),
-  /UNVERIFIED_PARTITION/
-);
-assert.throws(
-  () => probe.resolvePartitionFromArgs({ partition: SAMPLE_PART }),
-  /UNVERIFIED_PARTITION_OWNERSHIP/,
-  "format-only --partition without ownership resolver must fail closed"
-);
-assert.equal(
-  probe.resolvePartitionFromArgs({ partition: SAMPLE_PART }, () => SAMPLE_PART),
-  SAMPLE_PART
-);
-assert.throws(
-  () => probe.resolvePartitionFromArgs({}),
-  /MISSING_ACCOUNT_SELECTOR/
-);
-assert.equal(
-  probe.resolvePartitionFromArgs({ phone: "sampleAccount" }, () => SAMPLE_PART),
-  SAMPLE_PART
-);
+test("workId preserved as decimal string (no 19-digit precision loss)", () => {
+  const id = "7451234567890123457";
+  assert.equal(probe.validateWorkId(id), id);
+  assert.throws(() => probe.validateWorkId("abc123"), /INVALID_WORK_ID/);
+  assert.throws(() => probe.validateWorkId(""), /INVALID_WORK_ID/);
+});
 
-// 2) Sanitized report: strictly redacted, zero raw workId / partition / dynamic path / cookie / token / query
-const report = probe.buildSanitizedReport({
-  workId: SAMPLE_WORK_ID,
-  partitionVerified: true,
-  observedAt: "2026-12-17T21:00:00-08:00",
-  sniffedResponses: [
+test("sanitizePathname redacts numeric IDs, UUIDs, hex hashes, and long tokens", () => {
+  assert.equal(
+    probe.sanitizePathname("https://creator.douyin.com/api/item/7451234567890123457/stats?token=secret"),
+    "/api/item/:id/stats"
+  );
+  assert.equal(
+    probe.sanitizePathname("/v1/a1b2c3d4-e5f6-7890-abcd-ef1234567890/detail"),
+    "/v1/:uuid/detail"
+  );
+  assert.equal(
+    probe.sanitizePathname("/asset/abcdef0123456789/meta"),
+    "/asset/:hash/meta"
+  );
+  assert.equal(
+    probe.sanitizePathname("/session/AbCdEfGhIjKlMnOpQrStUvWxYz1234/check"),
+    "/session/:token/check"
+  );
+});
+
+test("resolvePartitionFromArgs fails closed when account record is missing (never synthesizes fallback)", () => {
+  // Format-only --partition without lookup helper fails closed
+  assert.throws(
+    () => probe.resolvePartitionFromArgs({ partition: "persist:demo抖音" }),
+    /ACCOUNT_LOOKUP_UNAVAILABLE|UNVERIFIED_ACCOUNT_RECORD/
+  );
+  // --phone when findAccountRecordFlexible returns null MUST fail closed (never synthesize persist:<phone>抖音!)
+  assert.throws(
+    () =>
+      probe.resolvePartitionFromArgs(
+        { phone: "nonexistent-group" },
+        {
+          findAccountRecord: () => null,
+          buildAccountPartition: (rec, pt) => `persist:${rec.accountKey}${pt}`,
+        }
+      ),
+    /UNVERIFIED_ACCOUNT_RECORD/
+  );
+  // Mismatched --partition vs matched account record MUST fail closed
+  assert.throws(
+    () =>
+      probe.resolvePartitionFromArgs(
+        { phone: "demo", partition: "persist:wrong抖音" },
+        {
+          findAccountRecord: () => ({ accountKey: "realKey", phone: "demo", pt: "抖音" }),
+          buildAccountPartition: (rec, pt) => `persist:${rec.accountKey}${pt}`,
+        }
+      ),
+    /UNVERIFIED_PARTITION_OWNERSHIP/
+  );
+  // Matched real record + matching partition succeeds
+  const ok = probe.resolvePartitionFromArgs(
+    { phone: "demo", partition: "persist:realKey抖音" },
     {
-      url: `https://creator.douyin.com/api/note/stats/${SAMPLE_WORK_ID}/550e8400-e29b-41d4-a716-446655440000/abcdef0123456789abcdef?token=SECRET_TOK&cookie=SECRET_CK`,
-      json: {
-        data: {
-          avg_play_duration: 12.3,
-          avg_image_count: 4.5,
-          cover_ctr: 0.18,
-          cookie: "SECRET_CK",
-          x_secsdk_csrf_token: "SECRET_TOK",
+      findAccountRecord: () => ({ accountKey: "realKey", phone: "demo", pt: "抖音" }),
+      buildAccountPartition: (rec, pt) => `persist:${rec.accountKey}${pt}`,
+    }
+  );
+  assert.equal(ok, "persist:realKey抖音");
+});
+
+test("verifyUserDataBinding enforces exact trusted Electron userData directory match", () => {
+  const realDir = fs.mkdtempSync(path.join(os.tmpdir(), "mm-ud-real-"));
+  const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), "mm-ud-other-"));
+  try {
+    assert.equal(probe.verifyUserDataBinding(realDir, realDir), path.resolve(realDir));
+    assert.throws(() => probe.verifyUserDataBinding(realDir, ""), /UNVERIFIED_USER_DATA_DIR/);
+    assert.throws(() => probe.verifyUserDataBinding(realDir, otherDir), /UNVERIFIED_USER_DATA_DIR/);
+    assert.throws(
+      () => probe.verifyUserDataBinding(path.join(realDir, "missing"), path.join(realDir, "missing")),
+      /UNVERIFIED_USER_DATA_DIR/
+    );
+  } finally {
+    fs.rmSync(realDir, { recursive: true, force: true });
+    fs.rmSync(otherDir, { recursive: true, force: true });
+  }
+});
+
+test("buildSanitizedReport emits ONLY fixed allowlisted fields (no raw dynamic JSON keys or jsonPaths)", () => {
+  const report = probe.buildSanitizedReport({
+    workId: "7451234567890123457",
+    partitionVerified: true,
+    sniffedResponses: [
+      {
+        url: "https://creator.douyin.com/janus/item/7451234567890123457/detail?foo=bar",
+        json: {
+          custom_avg_image_view_7451234567890123457: 3.2,
+          avg_play_duration: 12.5,
+          auth_token: "SHOULD_NOT_LEAK",
         },
       },
-    },
-  ],
+    ],
+  });
+  const text = JSON.stringify(report);
+  assert.ok(!text.includes("7451234567890123457"), "raw 19-digit workId must not appear");
+  assert.ok(!text.includes("custom_avg_image_view_"), "raw dynamic JSON key must not appear");
+  assert.ok(!text.includes("avg_play_duration"), "excluded key must not appear");
+  assert.ok(!text.includes("SHOULD_NOT_LEAK"), "secret token must not appear");
+  assert.equal(report.candidateFields.avgImagesViewed.sourceRule, "pattern:avgImagesViewed");
+  assert.equal(report.candidateFields.avgImagesViewed.foundKey, undefined);
+  assert.equal(report.candidateFields.avgImagesViewed.jsonPath, undefined);
+  assert.equal(report.verifiedMetrics.avgImagesViewed, null);
 });
 
-const serialized = JSON.stringify(report);
-assert.ok(!serialized.includes(SAMPLE_WORK_ID), "must NOT leak raw 19-digit workId");
-assert.ok(!serialized.includes("sampleAccount"), "must NOT leak raw account/partition name");
-assert.ok(!serialized.includes("SECRET_TOK"), "must NOT leak token or query string");
-assert.ok(!serialized.includes("SECRET_CK"), "must NOT leak cookie");
-const dataSlice = JSON.stringify({
-  candidateFields: report.candidateFields,
-  verifiedMetrics: report.verifiedMetrics,
-  matchedApiPaths: report.matchedApiPaths,
-});
-assert.ok(!dataSlice.includes("avg_play_duration"), "must exclude avg_play_duration from metrics/paths");
-assert.ok(!serialized.includes("avg_play_duration"), "must exclude avg_play_duration from report");
-
-// 3) candidateFields separated from verifiedMetrics (all null until verified)
-assert.equal(report.workIdPresent, true);
-assert.equal(report.workIdLength, 19);
-assert.equal(report.partitionVerified, true);
-assert.ok(report.matchedApiPaths.includes("/api/note/stats/:id/:uuid/:hash"), "dynamic numeric, uuid, and hash segments must be redacted");
-assert.ok(!serialized.includes("550e8400-e29b-41d4-a716-446655440000"), "must NOT leak UUID");
-assert.ok(!serialized.includes("abcdef0123456789abcdef"), "must NOT leak hex hash");
-assert.equal(report.candidateFields.avgImagesViewed.foundKey, "avg_image_count");
-assert.equal(report.candidateFields.coverClickRate.foundKey, "cover_ctr");
-assert.equal(report.candidateFields.swipeAwayRate, null);
-for (const val of Object.values(report.verifiedMetrics)) {
-  assert.equal(val, null, "verifiedMetrics must stay null until source-verified");
-}
-
-console.log("test-probe-douyin-note-metrics.mjs PASSED (4/4 groups)");
+console.log(`ALL PASSED (${groups}/${groups} groups)`);

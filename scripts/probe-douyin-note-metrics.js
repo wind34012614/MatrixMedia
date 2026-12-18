@@ -109,8 +109,7 @@ function scanCandidateMetrics(apiPath, jsonBody, maxDepth = 6) {
             metricId,
             label: cfg.label,
             apiPath: safePath,
-            jsonPath: nextPath,
-            key,
+            sourceRule: `pattern:${metricId}`,
             valueType: val === null ? "null" : Array.isArray(val) ? "array" : typeof val,
           });
         }
@@ -160,10 +159,10 @@ function buildSanitizedReport({ workId, partitionVerified = false, observedAt, s
     if (candidateFields[m.metricId] === null) {
       candidateFields[m.metricId] = {
         label: m.label,
-        foundKey: m.key,
+        sourceRule: m.sourceRule,
         apiPath: m.apiPath,
-        jsonPath: m.jsonPath,
         valueType: m.valueType,
+        matched: true,
       };
     }
   }
@@ -182,7 +181,7 @@ function buildSanitizedReport({ workId, partitionVerified = false, observedAt, s
     matchedKeyCount: matchedKeys.length,
     notes: [
       "严格脱敏：不输出原始 workId、partition 名、账号名、动态路径、Cookie、Token、请求头或完整响应体。",
-      "candidateFields 为未校验候选键，verifiedMetrics 在源端核验前恒保持 null；缺失指标绝不补 0。",
+      "candidateFields 仅包含固定允许字段与规则占位符（不回传动态 JSON 键名或路径），verifiedMetrics 在源端核验前恒保持 null；缺失指标绝不补 0。",
       "视频播放时长等非图文指标已显式排除。",
     ],
   };
@@ -204,44 +203,83 @@ function parseArgs(argv) {
  * 严格遵循 MatrixMedia 账号 partition 解析规则；无法校验时立即 fail-closed 抛错，
  * 绝不拼接伪造 fallback partition。
  */
-function resolvePartitionFromArgs(args, resolver = null) {
-  if (args && args.partition) {
-    const rawPart = String(args.partition).trim();
-    if (!/^persist:[^/\\\s]+抖音$/.test(rawPart)) {
-      throw new Error("UNVERIFIED_PARTITION: partition must match persist:<account>抖音");
-    }
-    // 禁止仅凭字符串格式校验就认定为已验证；必须由授权 resolver 确认账号与分区归属
-    if (typeof resolver !== "function") {
-      throw new Error(
-        "UNVERIFIED_PARTITION_OWNERSHIP: format check alone cannot verify account/data-dir ownership; pass --phone with authorized resolver"
-      );
-    }
-    const verifiedPart = String(resolver({ partition: rawPart, pt: "抖音" }) || "").trim();
-    if (!verifiedPart || verifiedPart !== rawPart) {
-      throw new Error("UNVERIFIED_PARTITION_OWNERSHIP: partition ownership could not be verified");
-    }
-    return verifiedPart;
+function verifyUserDataBinding(actualUserData, expectedUserData, fsImpl = fs) {
+  const actual = String(actualUserData || "").trim();
+  const expected = String(expectedUserData || "").trim();
+  if (!actual || !expected) {
+    throw new Error("UNVERIFIED_USER_DATA_DIR: actual and expected MatrixMedia userData dir must both be provided");
   }
-  if (!args || !args.phone || !String(args.phone).trim()) {
+  const normActual = path.resolve(actual);
+  const normExpected = path.resolve(expected);
+  if (normActual !== normExpected) {
+    throw new Error("UNVERIFIED_USER_DATA_DIR: Electron userData does not match trusted MatrixMedia userData dir");
+  }
+  if (!fsImpl.existsSync(normActual)) {
+    throw new Error("UNVERIFIED_USER_DATA_DIR: trusted MatrixMedia userData directory does not exist");
+  }
+  return normActual;
+}
+
+function resolvePartitionFromArgs(args, deps = null) {
+  // Support legacy function-style second argument strictly as an account-record lookup callback
+  const findRecord =
+    typeof deps === "function"
+      ? deps
+      : deps && typeof deps.findAccountRecord === "function"
+        ? deps.findAccountRecord
+        : null;
+  const buildPartition =
+    deps && typeof deps.buildAccountPartition === "function"
+      ? deps.buildAccountPartition
+      : null;
+
+  const rawPart = args && args.partition ? String(args.partition).trim() : "";
+  const rawPhone = args && args.phone ? String(args.phone).trim() : "";
+
+  if (!rawPart && !rawPhone) {
     throw new Error("MISSING_ACCOUNT_SELECTOR: provide --phone or verified --partition");
   }
-  let resolveFn = resolver;
-  if (!resolveFn) {
+  if (rawPart && !/^persist:[^/\\\s]+抖音$/.test(rawPart)) {
+    throw new Error("UNVERIFIED_PARTITION: partition must match persist:<account>抖音");
+  }
+
+  let lookupFn = findRecord;
+  let buildFn = buildPartition;
+  if (!lookupFn || !buildFn) {
     try {
-      const mod = require("../src/main/services/accountLookup.js");
-      resolveFn = mod && mod.resolveTaskPartition;
+      if (!lookupFn) {
+        const accMod = require("../src/main/services/accountLookup.js");
+        lookupFn = accMod && accMod.findAccountRecordFlexible;
+      }
+      if (!buildFn) {
+        const idMod = require("../src/shared/accountIdentity.js");
+        buildFn = idMod && idMod.buildAccountPartitionOf;
+      }
     } catch (_) {
-      throw new Error("PARTITION_RESOLVER_UNAVAILABLE: cannot load accountLookup.resolveTaskPartition");
+      throw new Error("ACCOUNT_LOOKUP_UNAVAILABLE: cannot load findAccountRecordFlexible/buildAccountPartitionOf");
     }
   }
-  if (typeof resolveFn !== "function") {
-    throw new Error("PARTITION_RESOLVER_UNAVAILABLE: resolveTaskPartition is not a function");
+  if (typeof lookupFn !== "function" || typeof buildFn !== "function") {
+    throw new Error("ACCOUNT_LOOKUP_UNAVAILABLE: required account verification helpers missing");
   }
-  const resolved = String(resolveFn({ phone: String(args.phone).trim(), pt: "抖音" }) || "").trim();
-  if (!resolved || !/^persist:[^/\\\s]+抖音$/.test(resolved)) {
-    throw new Error("UNVERIFIED_ACCOUNT_PARTITION: account could not be verified");
+
+  // 绝不调用 resolveTaskPartition 兜底拼接旧式分区；必须命中真实账号记录
+  const record = lookupFn({
+    ...(rawPhone ? { phone: rawPhone } : {}),
+    ...(rawPart ? { partition: rawPart } : {}),
+    pt: "抖音",
+  });
+  if (!record || typeof record !== "object") {
+    throw new Error("UNVERIFIED_ACCOUNT_RECORD: no matching Douyin account record found");
   }
-  return resolved;
+  const boundPartition = String(buildFn(record, "抖音") || "").trim();
+  if (!boundPartition || !/^persist:[^/\\\s]+抖音$/.test(boundPartition)) {
+    throw new Error("UNVERIFIED_ACCOUNT_PARTITION: matched record did not produce a valid Douyin partition");
+  }
+  if (rawPart && rawPart !== boundPartition) {
+    throw new Error("UNVERIFIED_PARTITION_OWNERSHIP: provided partition does not match account record");
+  }
+  return boundPartition;
 }
 
 async function runElectronProbe(args) {
@@ -251,7 +289,11 @@ async function runElectronProbe(args) {
   const partition = resolvePartitionFromArgs(args);
 
   await app.whenReady();
-  const preloadFile = path.join(app.getPath("userData"), "data-stats", "preload-note-probe.js");
+  const verifiedUserData = verifyUserDataBinding(
+    app.getPath("userData"),
+    process.env.MATRIXMEDIA_USER_DATA || ""
+  );
+  const preloadFile = path.join(verifiedUserData, "data-stats", "preload-note-probe.js");
   fs.mkdirSync(path.dirname(preloadFile), { recursive: true });
   fs.writeFileSync(preloadFile, PRELOAD_SOURCE);
 
@@ -314,5 +356,6 @@ module.exports = {
   formatIsoWithTimezone,
   scanCandidateMetrics,
   buildSanitizedReport,
+  verifyUserDataBinding,
   resolvePartitionFromArgs,
 };
