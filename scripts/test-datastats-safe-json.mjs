@@ -36,7 +36,7 @@ const mkRes = (status, contentType, body) => ({
 
 // 2) 200 <!DOCTYPE html>... -> UPSTREAM_HTML_RESPONSE (no body/query/cookie leaked, Hub #153/#155 HTML marker present)
 {
-  const { get } = await makeRunner(mkRes(200, "text/html; charset=utf-8", "<!DOCTYPE html><html>SECRET_COOKIE=abc</html>"));
+  const { get } = await makeRunner(mkRes(200, "text/html; charset=utf-8", "<!DOCTYPE html><html><title>扫码登录</title>SECRET_COOKIE=abc</html>"));
   await assert.rejects(
     () => get("/x/web-interface/nav?sessdata=TOPSECRET"),
     (err) => {
@@ -50,14 +50,60 @@ const mkRes = (status, contentType, body) => ({
   );
 }
 
-// 3) 403 <html>login</html> -> UPSTREAM_HTML_RESPONSE
+const hubIsHtmlResp = (msg) => {
+  const lower = String(msg || "").toLowerCase();
+  return ["<!doctype", "unexpected token '<'", "<html"].some((k) => lower.includes(k));
+};
+
+// 3a) Confirmed login HTML (401 or explicit login-page structure) -> UPSTREAM_HTML_RESPONSE (Hub treats as auth/HTML)
 {
-  const { get } = await makeRunner(mkRes(403, "text/html", "<html>login</html>"));
+  const { get } = await makeRunner(mkRes(403, "text/html", "<html><body>请重新登录</body></html>"));
   await assert.rejects(
     () => get("/api/profile"),
     (err) => {
       assert.equal(err.code, "UPSTREAM_HTML_RESPONSE");
       assert.equal(err.status, 403);
+      assert.equal(hubIsHtmlResp(err.message), true);
+      return true;
+    }
+  );
+}
+{
+  const { get } = await makeRunner(mkRes(401, "text/html", "<html>unauthorized</html>"));
+  await assert.rejects(
+    () => get("/api/auth"),
+    (err) => {
+      assert.equal(err.code, "UPSTREAM_HTML_RESPONSE");
+      assert.equal(err.status, 401);
+      assert.equal(hubIsHtmlResp(err.message), true);
+      return true;
+    }
+  );
+}
+
+// 3b) HTTP 429 rate-limit HTML -> UPSTREAM_RATE_LIMITED_HTML (Hub MUST NOT treat as auth expiry)
+{
+  const { get } = await makeRunner(mkRes(429, "text/html", "<html><title>Too Many Requests</title></html>"));
+  await assert.rejects(
+    () => get("/api/stats"),
+    (err) => {
+      assert.equal(err.code, "UPSTREAM_RATE_LIMITED_HTML");
+      assert.equal(err.status, 429);
+      assert.equal(hubIsHtmlResp(err.message), false, "429 HTML must NOT match Hub auth/HTML expired detector");
+      return true;
+    }
+  );
+}
+
+// 3c) HTTP 200 maintenance / non-login HTML -> UPSTREAM_NON_JSON_PAGE (Hub MUST NOT treat as auth expiry)
+{
+  const { get } = await makeRunner(mkRes(200, "text/html", "<html><body>System Maintenance</body></html>"));
+  await assert.rejects(
+    () => get("/api/maintenance"),
+    (err) => {
+      assert.equal(err.code, "UPSTREAM_NON_JSON_PAGE");
+      assert.equal(err.status, 200);
+      assert.equal(hubIsHtmlResp(err.message), false, "200 maintenance HTML must NOT match Hub auth/HTML expired detector");
       return true;
     }
   );
@@ -112,4 +158,4 @@ for (const gwStatus of [502, 504]) {
   assert.equal(r.json.code, -101);
 }
 
-console.log("test-datastats-safe-json.mjs PASSED (6/6 groups)");
+console.log("test-datastats-safe-json.mjs PASSED (8/8 groups)");
