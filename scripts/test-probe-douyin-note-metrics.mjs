@@ -21,6 +21,15 @@ assert.throws(
   /UNVERIFIED_PARTITION/
 );
 assert.throws(
+  () => probe.resolvePartitionFromArgs({ partition: SAMPLE_PART }),
+  /UNVERIFIED_PARTITION_OWNERSHIP/,
+  "format-only --partition without ownership resolver must fail closed"
+);
+assert.equal(
+  probe.resolvePartitionFromArgs({ partition: SAMPLE_PART }, () => SAMPLE_PART),
+  SAMPLE_PART
+);
+assert.throws(
   () => probe.resolvePartitionFromArgs({}),
   /MISSING_ACCOUNT_SELECTOR/
 );
@@ -36,7 +45,7 @@ const report = probe.buildSanitizedReport({
   observedAt: "2026-12-17T21:00:00-08:00",
   sniffedResponses: [
     {
-      url: `https://creator.douyin.com/api/note/stats/${SAMPLE_WORK_ID}?token=SECRET_TOK&cookie=SECRET_CK`,
+      url: `https://creator.douyin.com/api/note/stats/${SAMPLE_WORK_ID}/550e8400-e29b-41d4-a716-446655440000/abcdef0123456789abcdef?token=SECRET_TOK&cookie=SECRET_CK`,
       json: {
         data: {
           avg_play_duration: 12.3,
@@ -67,7 +76,9 @@ assert.ok(!serialized.includes("avg_play_duration"), "must exclude avg_play_dura
 assert.equal(report.workIdPresent, true);
 assert.equal(report.workIdLength, 19);
 assert.equal(report.partitionVerified, true);
-assert.ok(report.matchedApiPaths.includes("/api/note/stats/:id"), "dynamic numeric path segment must be redacted");
+assert.ok(report.matchedApiPaths.includes("/api/note/stats/:id/:uuid/:hash"), "dynamic numeric, uuid, and hash segments must be redacted");
+assert.ok(!serialized.includes("550e8400-e29b-41d4-a716-446655440000"), "must NOT leak UUID");
+assert.ok(!serialized.includes("abcdef0123456789abcdef"), "must NOT leak hex hash");
 assert.equal(report.candidateFields.avgImagesViewed.foundKey, "avg_image_count");
 assert.equal(report.candidateFields.coverClickRate.foundKey, "cover_ctr");
 assert.equal(report.candidateFields.swipeAwayRate, null);
@@ -75,4 +86,4 @@ for (const val of Object.values(report.verifiedMetrics)) {
   assert.equal(val, null, "verifiedMetrics must stay null until source-verified");
 }
 
-console.log("test-probe-douyin-note-metrics.mjs PASSED (3/3 groups)");
+console.log("test-probe-douyin-note-metrics.mjs PASSED (4/4 groups)");
