@@ -23,9 +23,45 @@ const DAY_MS = 86400000;
 
 /** 页面内 fetch 公共封装（每个脚本开头注入） */
 const FETCH_HELPER = `
+  const __safeUrlPath = (url) => {
+    try {
+      return new URL(String(url), location.href).pathname;
+    } catch (_) {
+      return String(url || "").split("?")[0].split("#")[0] || "/";
+    }
+  };
+  const __parseJsonResponse = async (res, url) => {
+    const status = res.status;
+    const contentType = String((res.headers && res.headers.get && res.headers.get("content-type")) || "").toLowerCase();
+    const text = await res.text();
+    const trimmed = String(text || "").trimStart();
+    const prefix = trimmed.slice(0, 64).toLowerCase();
+    const path = __safeUrlPath(url);
+    const isHtml =
+      contentType.includes("text/html") ||
+      prefix.startsWith("<!doctype") ||
+      prefix.startsWith("<html") ||
+      prefix.startsWith("<");
+    try {
+      return { status, json: JSON.parse(trimmed) };
+    } catch (_) {
+      if (isHtml) {
+        const err = new Error("UPSTREAM_HTML_RESPONSE: HTTP " + status + " at " + path + " (expected JSON, received HTML)");
+        err.code = "UPSTREAM_HTML_RESPONSE";
+        err.status = status;
+        err.path = path;
+        throw err;
+      }
+      const err = new Error("INVALID_JSON_RESPONSE: HTTP " + status + " at " + path + " (non-HTML invalid JSON)");
+      err.code = "INVALID_JSON_RESPONSE";
+      err.status = status;
+      err.path = path;
+      throw err;
+    }
+  };
   const __get = async (url) => {
     const res = await fetch(url, { headers: { accept: "application/json, text/plain, */*" }, credentials: "include" });
-    return { status: res.status, json: JSON.parse(await res.text()) };
+    return __parseJsonResponse(res, url);
   };
   const __post = async (url, body) => {
     const res = await fetch(url, {
@@ -34,7 +70,7 @@ const FETCH_HELPER = `
       credentials: "include",
       body: JSON.stringify(body),
     });
-    return { status: res.status, json: JSON.parse(await res.text()) };
+    return __parseJsonResponse(res, url);
   };
   const __sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const __num = (v) => Number(v) || 0;
