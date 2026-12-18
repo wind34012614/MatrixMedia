@@ -428,6 +428,11 @@
       "name": "xhs-collection",
       "file": "scripts/test-xhs-collection.js",
       "description": "小红书视频合集匹配、回读校验与 CLI/HTTP 参数透传回归测试（#84）"
+    },
+    {
+      "name": "datastats-safe-json",
+      "file": "scripts/test-datastats-safe-json.mjs",
+      "description": "dataStats 安全 JSON 解析：区分 5xx/429/非登录二维码维护页与明确登录页"
     }
   ]
 }
