@@ -430,9 +430,9 @@
       "description": "小红书视频合集匹配、回读校验与 CLI/HTTP 参数透传回归测试（#84）"
     },
     {
-      "name": "comments-target-workid",
-      "file": "scripts/test-comments-target-workid.mjs",
-      "description": "评论定向 workId：区分合法空数组与缺字段/post_list 失败且不覆盖缓存"
+      "name": "datastats-safe-json",
+      "file": "scripts/test-datastats-safe-json.mjs",
+      "description": "dataStats 安全 JSON 解析：区分 5xx/429/非登录二维码维护页与明确登录页"
      },
      {
       "name": "sph-auth-probe-3state",
