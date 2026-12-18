@@ -102,4 +102,11 @@ await test("confirmed login redirect script throws UPSTREAM_HTML_RESPONSE", asyn
   );
 });
 
+await test("408 timeout HTML throws UPSTREAM_TIMEOUT_HTML even with login wording (aligned with #5)", async () => {
+  await assert.rejects(
+    () => makeParser(408, "text/html", "<html><body>408 Request Timeout 请重新登录</body></html>"),
+    (err) => err.code === "UPSTREAM_TIMEOUT_HTML" && !hubIsHtmlResp(err.message)
+  );
+});
+
 console.log(`ALL PASSED (${groups}/${groups} groups)`);

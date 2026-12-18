@@ -49,6 +49,7 @@ const FETCH_HELPER = `
         const bodyLower = trimmed.slice(0, 4096).toLowerCase();
         const isGateway = status >= 500;
         const isRateLimit = status === 429;
+        const isTimeout = status === 408;
         // 仅凭可确认的登录表单、密码输入框、登录跳转、明确登录容器或明确掉登文案判定登录失效；
         // 绝不凭孤立词（qrcode / 二维码 / 扫码 / passport / 微信登录 / login）误判 403/200 维护页。
         const hasExplicitLoginSignal =
@@ -62,6 +63,9 @@ const FETCH_HELPER = `
         } else if (isRateLimit) {
           code = "UPSTREAM_RATE_LIMITED_HTML";
           msg = code + ": HTTP " + status + " at " + path + " (rate limited, non-auth)";
+        } else if (isTimeout) {
+          code = "UPSTREAM_TIMEOUT_HTML";
+          msg = code + ": HTTP " + status + " at " + path + " (request timeout, non-auth)";
         } else if (hasExplicitLoginSignal) {
           code = "UPSTREAM_HTML_RESPONSE";
           msg = code + ": HTTP " + status + " at " + path + " (expected JSON, received <html response)";
