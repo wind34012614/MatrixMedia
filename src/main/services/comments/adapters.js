@@ -551,6 +551,7 @@ const COMMENTS_ADAPTERS = {
   };
   // 1) 评论页作品列表（userpageType=3）
   let feeds = [], buff = "", flag = true, guard = 0;
+  const seenPostBuffs = new Set();
   while (flag && guard++ < 5 && feeds.length < 50) {
     const j = await tryReq("post_list#" + guard, "/micro/content/cgi-bin/mmfinderassistant-bin/post/post_list", {
       pageSize: 10, onlyUnread: false, needAllCommentCount: true,
@@ -574,8 +575,29 @@ const COMMENTS_ADAPTERS = {
     }
     const d = j.data;
     feeds = feeds.concat(d.list);
-    buff = d.lastBuff || "";
-    flag = !!d.continueFlag && !!buff;
+    const hasMorePosts = !!d.continueFlag;
+    const nextBuff = d.lastBuff != null ? String(d.lastBuff) : "";
+    if (hasMorePosts && feeds.length < 50) {
+      if (!nextBuff) {
+        out.extra.request_failed = true;
+        out.extra.malformed_response = true;
+        out.extra.failed_stage = "post_list";
+        out.extra.failed_err_msg = "post_list continueFlag=true but missing lastBuff";
+        if (feeds.length > 0) out.extra.partial = true;
+        break;
+      }
+      if (seenPostBuffs.has(nextBuff)) {
+        out.extra.request_failed = true;
+        out.extra.malformed_response = true;
+        out.extra.failed_stage = "post_list";
+        out.extra.failed_err_msg = "post_list repeated lastBuff cursor";
+        if (feeds.length > 0) out.extra.partial = true;
+        break;
+      }
+      seenPostBuffs.add(nextBuff);
+    }
+    buff = nextBuff;
+    flag = hasMorePosts;
     await __sleep(600);
   }
   out.extra.feedCount = feeds.length;
@@ -629,6 +651,7 @@ const COMMENTS_ADAPTERS = {
       : exportId;
     const feedTitle = (((feed.desc || {}).description) || "").slice(0, 40);
     let cBuff = "", cFlag = true, rounds = 0;
+    const seenCommentBuffs = new Set();
     while (cFlag && rounds++ < 10 && out.comments.length < LIMIT) {
       const j = await tryReq("comment_list:" + exportId.slice(-8), "/cgi-bin/mmfinderassistant-bin/comment/comment_list", {
         lastBuff: cBuff, exportId, commentSelection: false, forMcn: false,
@@ -675,8 +698,29 @@ const COMMENTS_ADAPTERS = {
           raw: c,
         });
       }
-      cBuff = d.lastBuff || "";
-      cFlag = !!d.continueFlag && !!cBuff;
+      const hasMoreComments = !!d.continueFlag;
+      const nextCBuff = d.lastBuff != null ? String(d.lastBuff) : "";
+      if (hasMoreComments && out.comments.length < LIMIT) {
+        if (!nextCBuff) {
+          out.extra.request_failed = true;
+          out.extra.malformed_response = true;
+          out.extra.failed_stage = "comment_list";
+          out.extra.failed_err_msg = "comment_list continueFlag=true but missing lastBuff";
+          if (out.comments.length > 0) out.extra.partial = true;
+          break;
+        }
+        if (seenCommentBuffs.has(nextCBuff)) {
+          out.extra.request_failed = true;
+          out.extra.malformed_response = true;
+          out.extra.failed_stage = "comment_list";
+          out.extra.failed_err_msg = "comment_list repeated lastBuff cursor";
+          if (out.comments.length > 0) out.extra.partial = true;
+          break;
+        }
+        seenCommentBuffs.add(nextCBuff);
+      }
+      cBuff = nextCBuff;
+      cFlag = hasMoreComments;
       await __sleep(700);
     }
   }

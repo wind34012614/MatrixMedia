@@ -259,4 +259,116 @@ await test("SPH keeps missing numeric fields as null instead of 0", async () => 
   assert.equal(res.comments[0].status, null);
 });
 
+// 8) Round 4: post_list continueFlag=true with missing/empty lastBuff -> MALFORMED_RESPONSE, preserves cache
+await test("SPH post_list continueFlag=true with empty lastBuff fails closed and preserves cache", async () => {
+  const script = COMMENTS_ADAPTERS.视频号.collectScript({});
+  const res = await runScript(script, {
+    setTimeout: (fn) => setTimeout(fn, 0),
+    fetch: async () => ({
+      status: 200,
+      text: async () => JSON.stringify({
+        errCode: 0,
+        data: { list: [{ objectId: "1234567890123456789", exportId: "export_abc", desc: { description: "t" }, commentCount: 1 }], continueFlag: true, lastBuff: "" },
+      }),
+    }),
+  });
+  assert.equal(res.extra.request_failed, true);
+  assert.equal(res.extra.malformed_response, true);
+  assert.equal(res.extra.failed_stage, "post_list");
+
+  const cm = makeCliMocks({ comments: res.comments, collectedAt: Date.now(), extra: res.extra });
+  const mod = await loadCli(cm.mocks);
+  const { code, json } = await runSilently(() => mod.runCommentsCli({ action: "list", platform: "视频号", phone: "acct" }));
+  assert.equal(code, 1);
+  assert.equal(json.code, "MALFORMED_RESPONSE");
+  assert.equal(cm.writes.length, 0, "MUST NOT overwrite existing valid cache on incomplete post_list pagination");
+});
+
+// 9) Round 4: post_list repeated cursor -> MALFORMED_RESPONSE, preserves cache
+await test("SPH post_list repeated lastBuff cursor fails closed and preserves cache", async () => {
+  const script = COMMENTS_ADAPTERS.视频号.collectScript({});
+  const res = await runScript(script, {
+    setTimeout: (fn) => setTimeout(fn, 0),
+    fetch: async () => ({
+      status: 200,
+      text: async () => JSON.stringify({
+        errCode: 0,
+        data: { list: [{ objectId: "1234567890123456789", exportId: "export_abc", desc: { description: "t" }, commentCount: 1 }], continueFlag: 1, lastBuff: "same_cursor" },
+      }),
+    }),
+  });
+  assert.equal(res.extra.request_failed, true);
+  assert.equal(res.extra.malformed_response, true);
+  assert.equal(res.extra.failed_stage, "post_list");
+
+  const cm = makeCliMocks({ comments: res.comments, collectedAt: Date.now(), extra: res.extra });
+  const mod = await loadCli(cm.mocks);
+  const { code, json } = await runSilently(() => mod.runCommentsCli({ action: "list", platform: "视频号", phone: "acct" }));
+  assert.equal(code, 1);
+  assert.equal(json.code, "MALFORMED_RESPONSE");
+  assert.equal(cm.writes.length, 0, "MUST NOT overwrite existing valid cache on repeated post_list cursor");
+});
+
+// 10) Round 4: comment_list continueFlag=true with missing/empty lastBuff -> MALFORMED_RESPONSE, preserves cache
+await test("SPH comment_list continueFlag=true with empty lastBuff fails closed and preserves cache", async () => {
+  const script = COMMENTS_ADAPTERS.视频号.collectScript({ work: "1234567890123456789" });
+  const res = await runScript(script, {
+    setTimeout: (fn) => setTimeout(fn, 0),
+    fetch: async (url) => ({
+      status: 200,
+      text: async () =>
+        url.includes("post_list")
+          ? JSON.stringify({
+              errCode: 0,
+              data: { list: [{ objectId: "1234567890123456789", exportId: "export_abc", desc: { description: "t" }, commentCount: 2 }], continueFlag: 0, lastBuff: "" },
+            })
+          : JSON.stringify({
+              errCode: 0,
+              data: { comment: [{ commentId: "cm1", content: "hi" }], continueFlag: true, lastBuff: "" },
+            }),
+    }),
+  });
+  assert.equal(res.extra.request_failed, true);
+  assert.equal(res.extra.malformed_response, true);
+  assert.equal(res.extra.failed_stage, "comment_list");
+
+  const cm = makeCliMocks({ comments: res.comments, collectedAt: Date.now(), extra: res.extra });
+  const mod = await loadCli(cm.mocks);
+  const { code, json } = await runSilently(() => mod.runCommentsCli({ action: "list", platform: "视频号", phone: "acct", work: "1234567890123456789" }));
+  assert.equal(code, 1);
+  assert.equal(json.code, "MALFORMED_RESPONSE");
+  assert.equal(cm.writes.length, 0);
+});
+
+// 11) Round 4: comment_list repeated cursor -> MALFORMED_RESPONSE, preserves cache
+await test("SPH comment_list repeated lastBuff cursor fails closed and preserves cache", async () => {
+  const script = COMMENTS_ADAPTERS.视频号.collectScript({ work: "1234567890123456789" });
+  const res = await runScript(script, {
+    setTimeout: (fn) => setTimeout(fn, 0),
+    fetch: async (url) => ({
+      status: 200,
+      text: async () =>
+        url.includes("post_list")
+          ? JSON.stringify({
+              errCode: 0,
+              data: { list: [{ objectId: "1234567890123456789", exportId: "export_abc", desc: { description: "t" }, commentCount: 2 }], continueFlag: 0, lastBuff: "" },
+            })
+          : JSON.stringify({
+              errCode: 0,
+              data: { comment: [{ commentId: "cm1", content: "hi" }], continueFlag: 1, lastBuff: "stuck_cursor" },
+            }),
+    }),
+  });
+  assert.equal(res.extra.request_failed, true);
+  assert.equal(res.extra.malformed_response, true);
+  assert.equal(res.extra.failed_stage, "comment_list");
+
+  const cm = makeCliMocks({ comments: res.comments, collectedAt: Date.now(), extra: res.extra });
+  const mod = await loadCli(cm.mocks);
+  const { code, json } = await runSilently(() => mod.runCommentsCli({ action: "list", platform: "视频号", phone: "acct", work: "1234567890123456789" }));
+  assert.equal(code, 1);
+  assert.equal(json.code, "MALFORMED_RESPONSE");
+  assert.equal(cm.writes.length, 0);
+});
+
 console.log(`ALL PASSED (${groups}/${groups} groups)`);
