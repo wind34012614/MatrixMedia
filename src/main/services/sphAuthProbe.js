@@ -12,11 +12,125 @@ import {
 const DEFAULT_TIMEOUT_MS = 12000;
 
 /**
- * 真实探测视频号会话是否仍然有效。
+ * 明确代表视频号登录态失效/吊销的服务端错误码。
+ * 仅在命中这些明确鉴权码、明确鉴权失败文案或登录页重定向/HTML 时才返回 state="expired"；
+ * 普通网络异常、超时、request failed、非 HTML 畸形 JSON 或 5xx 一律返回 state="unknown"。
+ */
+export const EXPLICIT_SPH_AUTH_EXPIRED_CODES = new Set([300330, 300333, 300334]);
+
+const HTML_BODY_RE = /^\s*(?:<!doctype\s+html|<html\b)/i;
+const NETWORK_OR_TRANSIENT_RE = /\b(?:request\s+failed|network|timeout|timed?\s*out|econnreset|econnrefused|enotfound|fetch\s+failed)\b/i;
+const EXPLICIT_AUTH_MESSAGE_RE = /(?:未登录|登录已?过期|会话已?失效|请重新扫码|请先登录|session\s*(?:expired|invalid)|auth\s*(?:failed|expired|invalid)|need\s*login|please\s*login|login\s*required)/i;
+
+function extractErrCode(payload) {
+  if (!payload || typeof payload !== "object") return undefined;
+  const raw = payload.errCode != null ? payload.errCode : payload.errcode;
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function extractErrMsg(payload) {
+  if (!payload || typeof payload !== "object") return "";
+  return String(payload.errMsg || payload.errmsg || payload.message || "").trim();
+}
+
+/**
+ * 纯函数：将视频号 auth_data JSON 响应归类为严格只读的三态结果。
+ * - state="valid"   : 明确已登录
+ * - state="expired" : 仅在明确鉴权错误码 (300330/300333/300334) 或明确登录失效信号时触发
+ * - state="unknown" : 未知错误码或模糊响应，绝不触发误报重新扫码
+ */
+export function classifySphAuthPayload(payload) {
+  if (!payload || typeof payload !== "object") {
+    return { state: "unknown", ok: false, reason: "响应结构非对象" };
+  }
+  const code = extractErrCode(payload);
+  const msg = extractErrMsg(payload);
+
+  if (code !== undefined && EXPLICIT_SPH_AUTH_EXPIRED_CODES.has(code)) {
+    return {
+      state: "expired",
+      ok: true,
+      loggedIn: false,
+      errCode: code,
+      reason: sphInvalidReason(code) || msg || `视频号会话已失效（errCode=${code}）`,
+    };
+  }
+  if (isSphSessionInvalid(payload)) {
+    return {
+      state: "expired",
+      ok: true,
+      loggedIn: false,
+      ...(code !== undefined ? { errCode: code } : {}),
+      reason: (code !== undefined ? sphInvalidReason(code) : "") || msg || "视频号会话已失效",
+    };
+  }
+  if (isSphSessionValid(payload)) {
+    return { state: "valid", ok: true, loggedIn: true, errCode: 0, reason: "" };
+  }
+  if (msg && !NETWORK_OR_TRANSIENT_RE.test(msg) && EXPLICIT_AUTH_MESSAGE_RE.test(msg)) {
+    return {
+      state: "expired",
+      ok: true,
+      loggedIn: false,
+      ...(code !== undefined ? { errCode: code } : {}),
+      reason: msg,
+    };
+  }
+  // 其它错误码或网络/瞬态异常一律按 unknown 处理，绝不误判为登录过期
+  return {
+    state: "unknown",
+    ok: false,
+    ...(code !== undefined ? { errCode: code } : {}),
+    reason: code !== undefined ? `未知 errCode=${code}` : (msg || "未知鉴权响应"),
+  };
+}
+
+/**
+ * 纯函数：将 HTTP 响应归类为三态结果（HTML 登录页 -> expired；非 HTML 畸形 JSON / 5xx -> unknown）。
+ */
+export function classifySphHttpResponse({ statusCode = 0, contentType = "", raw = "" } = {}) {
+  const ct = String(contentType || "");
+  const body = String(raw || "");
+  if (/text\/html/i.test(ct) || HTML_BODY_RE.test(body)) {
+    return {
+      state: "expired",
+      ok: true,
+      loggedIn: false,
+      reason: "视频号会话已失效（返回登录页）",
+    };
+  }
+  let payload = null;
+  try {
+    payload = JSON.parse(body);
+  } catch (_) {
+    return {
+      state: "unknown",
+      ok: false,
+      reason: `响应非 JSON (status=${statusCode})`,
+    };
+  }
+  if (statusCode >= 500 && !isSphSessionValid(payload)) {
+    const code = extractErrCode(payload);
+    if (code === undefined || !EXPLICIT_SPH_AUTH_EXPIRED_CODES.has(code)) {
+      return {
+        state: "unknown",
+        ok: false,
+        reason: `服务端异常 (status=${statusCode})`,
+      };
+    }
+  }
+  return classifySphAuthPayload(payload);
+}
+
+/**
+ * 真实探测视频号会话是否仍然有效（严格只读，不修改 Cookie jar，不调用备份恢复）。
  *
- * 背景：sessionid 不按时间过期，服务端可以随时作废它；此时 cookie 仍在 jar 里、
- * expires 也没到，只看 cookie 会把失效账号显示成「已登录」，用户发布时才失败。
- * 这里直接调用视频号鉴权接口（auth_data）拿 errCode 作为最终判据。
+ * 三态语义：
+ * - state: "valid"   （ok: true,  loggedIn: true）  确认会话有效
+ * - state: "expired" （ok: true,  loggedIn: false） 明确登录态失效/吊销
+ * - state: "unknown" （ok: false）                  网络异常/超时/非 JSON/5xx/未知错误码
  *
  * 走传入 partition 对应的 session，因此会自动带上该分区的 cookie，
  * 不需要手工拼 Cookie 头，也不会影响其他分区。
@@ -25,12 +139,9 @@ const DEFAULT_TIMEOUT_MS = 12000;
  * `split("-")[0]` 裁剪：partition 里一旦含 `-`，裁剪后就会打在一个没有
  * cookie 的空 session 上，服务端回 300330，把正常账号误判成未登录。
  *
- * 网络异常一律返回 `{ ok: false }`（未知），由调用方回退到 cookie 判定，
- * 避免断网时把正常账号误判成未登录。
- *
  * @param {string} partition 完整 partition，如 `persist:sph视频号`
  * @param {number} [timeoutMs]
- * @returns {Promise<{ok:boolean, loggedIn?:boolean, errCode?:number, reason?:string}>}
+ * @returns {Promise<{state:"valid"|"expired"|"unknown", ok:boolean, loggedIn?:boolean, errCode?:number, reason?:string}>}
  */
 function probeRequest(partition, timeoutMs, cookieHeader = null) {
   return new Promise((resolve) => {
@@ -61,7 +172,11 @@ function probeRequest(partition, timeoutMs, cookieHeader = null) {
         },
       });
     } catch (e) {
-      return done({ ok: false, reason: cookieHeader === null ? `创建请求失败: ${e.message || e}` : "创建候选会话请求失败" });
+      return done({
+        state: "unknown",
+        ok: false,
+        reason: cookieHeader === null ? `创建请求失败: ${e.message || e}` : "创建候选会话请求失败",
+      });
     }
 
     const timer = setTimeout(() => {
@@ -70,7 +185,7 @@ function probeRequest(partition, timeoutMs, cookieHeader = null) {
       } catch (_) {
         /* ignore */
       }
-      done({ ok: false, reason: "探测超时" });
+      done({ state: "unknown", ok: false, reason: "探测超时" });
     }, timeoutMs);
 
     // 302/303 到登录页 = 会话已失效。manual 模式下必须在事件内同步放行，
@@ -84,6 +199,7 @@ function probeRequest(partition, timeoutMs, cookieHeader = null) {
           /* ignore */
         }
         return done({
+          state: "expired",
           ok: true,
           loggedIn: false,
           reason: `视频号会话已失效（${statusCode} 跳转登录页）`,
@@ -93,7 +209,7 @@ function probeRequest(partition, timeoutMs, cookieHeader = null) {
         request.followRedirect();
       } catch (_) {
         clearTimeout(timer);
-        done({ ok: false, reason: "跟随重定向失败" });
+        done({ state: "unknown", ok: false, reason: "跟随重定向失败" });
       }
     });
 
@@ -104,48 +220,26 @@ function probeRequest(partition, timeoutMs, cookieHeader = null) {
       });
       response.on("end", () => {
         clearTimeout(timer);
-        // 兜底：万一仍拿到 HTML（例如 200 直接吐登录页），按未登录处理，
-        // 不能因为「解析失败」退回 cookie 判定而继续显示已登录。
         const contentType = String(
           (response.headers && response.headers["content-type"]) || ""
         );
-        if (/text\/html/i.test(contentType)) {
-          return done({
-            ok: true,
-            loggedIn: false,
-            reason: "视频号会话已失效（返回登录页）",
-          });
-        }
-        let payload = null;
-        try {
-          payload = JSON.parse(raw);
-        } catch (_) {
-          return done({
-            ok: false,
-            reason: `响应非 JSON (status=${response.statusCode})`,
-          });
-        }
-        if (isSphSessionInvalid(payload)) {
-          const code = payload.errCode != null ? payload.errCode : payload.errcode;
-          return done({
-            ok: true,
-            loggedIn: false,
-            errCode: Number(code),
-            reason: sphInvalidReason(Number(code)),
-          });
-        }
-        if (isSphSessionValid(payload)) {
-          return done({ ok: true, loggedIn: true, errCode: 0, reason: "" });
-        }
-        // 其它错误码含义不明，按「未知」处理，交给 cookie 判定兜底
-        const code = payload.errCode != null ? payload.errCode : payload.errcode;
-        return done({ ok: false, reason: `未知 errCode=${code}` });
+        return done(
+          classifySphHttpResponse({
+            statusCode: response.statusCode,
+            contentType,
+            raw,
+          })
+        );
       });
     });
 
     request.on("error", (e) => {
       clearTimeout(timer);
-      done({ ok: false, reason: cookieHeader === null ? `请求失败: ${(e && e.message) || e}` : "候选会话请求失败" });
+      done({
+        state: "unknown",
+        ok: false,
+        reason: cookieHeader === null ? `请求失败: ${(e && e.message) || e}` : "候选会话请求失败",
+      });
     });
 
     request.write(SPH_AUTH_PROBE.body);
@@ -153,7 +247,7 @@ function probeRequest(partition, timeoutMs, cookieHeader = null) {
   });
 }
 
-/** 普通状态检查只读 Cookie，不自动修改会话。 */
+/** 普通状态检查只读 Cookie，不自动修改会话，不调用备份恢复。 */
 export function probeSphSession(partition, timeoutMs = DEFAULT_TIMEOUT_MS) {
   return probeRequest(partition, timeoutMs);
 }
