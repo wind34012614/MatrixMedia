@@ -22,6 +22,7 @@ import {
   buildOfflineHandoffPayload,
   buildNotImplementedResult,
 } from "../../shared/imagePostContract.js";
+import { buildBlblOpusPayload } from "../services/upLoad/blblOpus.js";
 import { parseLoginArgs, loginHelpText } from "./parseLoginArgs";
 import { parseAccountsArgs, accountsHelpText } from "./parseAccountsArgs";
 import { parseHistoryArgs, historyHelpText } from "./parseHistoryArgs";
@@ -1177,6 +1178,35 @@ export async function runCliMain(argv = process.argv) {
         )
       );
       return 0;
+    }
+    if (v.platform === "blbl") {
+      const built = buildBlblOpusPayload({
+        images: v.images,
+        title: v.title,
+        content: v.content,
+        coverPath: v.coverPath,
+        horizontalCoverPath: v.horizontalCoverPath,
+        draft: v.draft,
+        phone: v.phone,
+        checkExists: false,
+      });
+      if (!built.ok) {
+        console.error(JSON.stringify({ ok: false, published: false, ...built }));
+        return 2;
+      }
+      console.error(
+        JSON.stringify({
+          ok: false,
+          published: false,
+          code: "REQUIRES_BROWSER_SESSION",
+          platform: "blbl",
+          mode: "opus_column",
+          preserveCoverRatio: "16:9",
+          payload: built.payload,
+          error: "B站图文/专栏 payload 已就绪（保留 16:9 封面），需通过独立测试账号 Electron/Puppeteer 会话执行上传",
+        })
+      );
+      return 3;
     }
     console.error(JSON.stringify(buildNotImplementedResult(v.platformSpec)));
     return 3;
