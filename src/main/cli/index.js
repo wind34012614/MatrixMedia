@@ -22,6 +22,7 @@ import {
   buildOfflineHandoffPayload,
   buildNotImplementedResult,
 } from "../../shared/imagePostContract.js";
+import { buildSphImagePayload } from "../services/upLoad/sphImage.js";
 import { parseLoginArgs, loginHelpText } from "./parseLoginArgs";
 import { parseAccountsArgs, accountsHelpText } from "./parseAccountsArgs";
 import { parseHistoryArgs, historyHelpText } from "./parseHistoryArgs";
@@ -1177,6 +1178,33 @@ export async function runCliMain(argv = process.argv) {
         )
       );
       return 0;
+    }
+    if (v.platform === "sph") {
+      const built = buildSphImagePayload({
+        images: v.images,
+        title: v.title,
+        content: v.content,
+        draft: v.draft,
+        phone: v.phone,
+        checkExists: false,
+      });
+      if (!built.ok) {
+        console.error(JSON.stringify({ ok: false, published: false, ...built }));
+        return 2;
+      }
+      console.error(
+        JSON.stringify({
+          ok: false,
+          published: false,
+          code: "REQUIRES_BROWSER_SESSION",
+          platform: "sph",
+          mode: "native_multi_image",
+          forbidVideoConversion: true,
+          payload: built.payload,
+          error: "视频号原生多图 payload 已就绪（禁止转 MP4），需通过独立测试账号 Electron/Puppeteer 会话执行上传",
+        })
+      );
+      return 3;
     }
     console.error(JSON.stringify(buildNotImplementedResult(v.platformSpec)));
     return 3;
