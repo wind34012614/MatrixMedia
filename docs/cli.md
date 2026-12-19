@@ -284,6 +284,18 @@ matrixmedia cli publish-article -p bjh --phone 账号名 -f ./文章.docx -t "�
 
 头条公开发布时，首次点击预览后若未出现确认按钮，或确认后错过成功提示，程序会只读核对同账号作品管理；确认本次新增的同标题文章已发布时返回 `publishVerified: true` 和 `publishWorkUrl`。若作品管理显示本次新增文章正在审核，退出码为 `0`，回执和历史记录包含 `reviewStatus: "pending"`，表示头条已收稿。仍无法核实时返回 `publish_abnormal`（退出码 `4`），请在头条内容管理中核对后再决定是否重发。
 
+## 原生图文（`publish-image`，第一阶段）
+
+```bash
+matrixmedia cli publish-image --help
+matrixmedia cli publish-image -p tietu --image /path/01.jpg --image /path/02.jpg --title '标题'
+```
+
+- 图片按参数的顺序交接。可重复使用 `--image`，也可用 `--images` 传逗号分隔的路径。拒绝视频文件，不把图片转成视频。
+- 贴图号（`tietu`）只生成离线交接 JSON。退出码 `0` 表示交接信息生成成功，`uploaded` 和 `published` 都为 `false`，不会上传或创建草稿。
+- 抖音（`dy`）、视频号（`sph`）、B 站（`blbl`）需要 `--account`（或 `--phone`）。第一阶段只校验参数，校验成功仍返回 `NOT_IMPLEMENTED` 和退出码 `3`，不启动上传。B 站横封面请提供真实 16:9 图；本阶段 CLI 只检查路径，不自动识别或裁切尺寸。
+- 参数或文件检查未通过时返回退出码 `2`。不把命令退出成功、离线交接或草稿选项当作平台发布回执。
+
 ## 构建命令
 
 - `yarn build`：Windows x64 NSIS

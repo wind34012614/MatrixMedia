@@ -14,6 +14,14 @@ import {
   parsePublishArticleArgs,
   publishArticleHelpText,
 } from "./parsePublishArticleArgs";
+import {
+  parsePublishImageArgs,
+  publishImageHelpText,
+} from "./parsePublishImageArgs";
+import {
+  buildOfflineHandoffPayload,
+  buildNotImplementedResult,
+} from "../../shared/imagePostContract.js";
 import { parseLoginArgs, loginHelpText } from "./parseLoginArgs";
 import { parseAccountsArgs, accountsHelpText } from "./parseAccountsArgs";
 import { parseHistoryArgs, historyHelpText } from "./parseHistoryArgs";
@@ -56,6 +64,8 @@ export {
   publishHelpText,
   parsePublishArticleArgs,
   publishArticleHelpText,
+  parsePublishImageArgs,
+  publishImageHelpText,
   parseLoginArgs,
   loginHelpText,
   parseAccountsArgs,
@@ -465,10 +475,11 @@ export async function runCliMain(argv = process.argv) {
   ensureAccountRecordsMigrated();
   if (!sub || sub.length === 0) {
     console.error(
-      "用法: <应用> cli <publish|publish-article|login|accounts|history|stats|stats-sync|stats-work|comments|comments-reply|comments-probe> ..."
+      "用法: <应用> cli <publish|publish-article|publish-image|login|accounts|history|stats|stats-sync|stats-work|comments|comments-reply|comments-probe> ..."
     );
     console.error("  cli publish --help");
     console.error("  cli publish-article --help");
+    console.error("  cli publish-image --help");
     console.error("  cli login --help");
     console.error("  cli accounts --help");
     console.error("  cli history --help");
@@ -1133,9 +1144,47 @@ export async function runCliMain(argv = process.argv) {
     }
   }
 
+  if (cmd === "publish-image") {
+    const parsed = parsePublishImageArgs(sub.slice(1));
+    if (!parsed.ok) {
+      console.error(
+        JSON.stringify({
+          ok: false,
+          code: parsed.code || "INVALID_ARGS",
+          error: parsed.error,
+        })
+      );
+      return 2;
+    }
+    if (parsed.value.help) {
+      console.log(publishImageHelpText());
+      return 0;
+    }
+    const v = parsed.value;
+    if (v.platformSpec.mode === "offline_handoff") {
+      console.log(
+        JSON.stringify(
+          buildOfflineHandoffPayload({
+            platformKey: v.platform,
+            phone: v.phone,
+            images: v.images,
+            title: v.title,
+            content: v.content,
+            coverPath: v.coverPath,
+            horizontalCoverPath: v.horizontalCoverPath,
+            draft: v.draft,
+          })
+        )
+      );
+      return 0;
+    }
+    console.error(JSON.stringify(buildNotImplementedResult(v.platformSpec)));
+    return 3;
+  }
+
   if (cmd === "--help" || cmd === "-h") {
     console.log(
-      "可用子命令: publish | publish-article | login | accounts | history | stats | stats-sync | stats-work | comments | comments-reply | comments-probe"
+      "可用子命令: publish | publish-article | publish-image | login | accounts | history | stats | stats-sync | stats-work | comments | comments-reply | comments-probe"
     );
     console.log("各自 --help 查看详细参数。");
     return 0;
@@ -1143,7 +1192,7 @@ export async function runCliMain(argv = process.argv) {
 
   console.error("未知子命令:", cmd);
   console.error(
-    "支持: publish | publish-article | login | accounts | history | stats | stats-sync | stats-work | comments | comments-reply | comments-probe"
+    "支持: publish | publish-article | publish-image | login | accounts | history | stats | stats-sync | stats-work | comments | comments-reply | comments-probe"
   );
   return 2;
 }
