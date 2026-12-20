@@ -22,12 +22,14 @@ jobs:
           umask 077
           tmp="$(mktemp -d "$RUNNER_TEMP/blbl-rollback.XXXXXX")"
           trap 'rm -rf -- "$tmp"' EXIT
-          printf 'header = "Authorization: Bearer %s"\n' "$GH_READ_TOKEN" |
-            curl --config - --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 70 \
-              --output "$tmp/src.tgz" 'https://api.github.com/repos/wind34012614/MatrixMedia/tarball/f2604a47401908a566e48f1d7044de93f4200dd7'
-          unset GH_READ_TOKEN
           cd "$tmp"
-          tar --extract --gzip --strip-components=1 --no-same-owner --no-same-permissions --wildcards -f src.tgz '*/src/main/services/cliLogin/terminalQrQrcodeTerminal.js' '*/src/main/services/cliLogin/blblCliLogin.js' '*/scripts/test-blbl-terminal-qr.mjs'
+          mkdir -p 'src/main/services/cliLogin'
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_READ_TOKEN" | curl --config - --proto '=https' --fail --silent --show-error --max-time 30 'https://api.github.com/repos/wind34012614/MatrixMedia/git/blobs/fe3980aa72be094666564ce7fdb19b42f1d77ce9' | /usr/bin/python3 -c 'import base64,json,sys; b=json.load(sys.stdin); assert b["encoding"]=="base64"; sys.stdout.buffer.write(base64.b64decode(b["content"]))' > 'src/main/services/cliLogin/terminalQrQrcodeTerminal.js'
+          mkdir -p 'src/main/services/cliLogin'
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_READ_TOKEN" | curl --config - --proto '=https' --fail --silent --show-error --max-time 30 'https://api.github.com/repos/wind34012614/MatrixMedia/git/blobs/9fe378e72c0c017e453b9fd3700a8052b0c1059b' | /usr/bin/python3 -c 'import base64,json,sys; b=json.load(sys.stdin); assert b["encoding"]=="base64"; sys.stdout.buffer.write(base64.b64decode(b["content"]))' > 'src/main/services/cliLogin/blblCliLogin.js'
+          mkdir -p 'scripts'
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_READ_TOKEN" | curl --config - --proto '=https' --fail --silent --show-error --max-time 30 'https://api.github.com/repos/wind34012614/MatrixMedia/git/blobs/69e214b1310eb9da197934aea6b5825376c26797' | /usr/bin/python3 -c 'import base64,json,sys; b=json.load(sys.stdin); assert b["encoding"]=="base64"; sys.stdout.buffer.write(base64.b64decode(b["content"]))' > 'scripts/test-blbl-terminal-qr.mjs'
+          unset GH_READ_TOKEN
           test "$(git hash-object src/main/services/cliLogin/terminalQrQrcodeTerminal.js)" = 'fe3980aa72be094666564ce7fdb19b42f1d77ce9'
           test "$(git hash-object src/main/services/cliLogin/blblCliLogin.js)" = '9fe378e72c0c017e453b9fd3700a8052b0c1059b'
           test "$(git hash-object scripts/test-blbl-terminal-qr.mjs)" = '69e214b1310eb9da197934aea6b5825376c26797'
