@@ -1,0 +1,33 @@
+name: Isolated Douyin draft guard
+on:
+  push:
+    branches: ['guoguo/dy-draft-guard-20261220']
+    paths: ['.github/workflows/verify-dy-draft-guard.yml']
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 3
+    steps:
+      - name: Verify fixed files on mm-runner and run synthetic guards
+        env:
+          GH_READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(hostname -s)" = mm-runner
+          temp="$(mktemp -d)"
+          trap 'rm -rf -- "$temp"' EXIT
+          cd "$temp"
+          fetch() {
+            mkdir -p "$(dirname "$1")"
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_READ_TOKEN" |
+              curl --config - --fail --silent --show-error --max-time 20 \
+                -H 'Accept: application/vnd.github.raw+json' \
+                "https://api.github.com/repos/wind34012614/MatrixMedia/contents/$1?ref=4786421972a98bacab931ef60b4c071205d85144" -o "$1"
+            test "$(git hash-object "$1")" = "$2"
+          }
+          fetch 'scripts/test-dy-draft-guard.mjs' '97171ce0f4e8fb676eb0a2ce8975099a4bc59be2'
+          fetch 'src/main/services/upLoad/dyImageDraftGuard.mjs' 'decad637fd52a4627db2da5bf95d0f5eca605a63'
+          unset GH_READ_TOKEN
+          env -i PATH="$PATH" HOME="$temp" node --test scripts/test-dy-draft-guard.mjs
