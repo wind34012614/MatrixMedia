@@ -188,7 +188,7 @@ async function writeBilibiliQrToStdout(image, partitionLabel) {
   if (!process.stdout.isTTY) return;
   const { width } = image.getSize();
   const termW = cliLoginQrTerminalBlockWidth(width);
-  const payload = tryDecodeQrPayloadFromNativeImage(image);
+  const payload = tryDecodeQrPayloadFromNativeImage(image, { retryBinarized: true });
   let bodyLines;
   let modeHint;
   if (payload) {
