@@ -129,6 +129,7 @@ export function removeCookieBackupFile(backupPath) {
 
 const BILIBILI_QR_CAPTURE_SCRIPT = `(function () {
   var selectors = [
+    'img[alt="Scan me!"]',
     '.login-scan-box img',
     '.qrcode-box img',
     '.qrcode-img img',
@@ -450,9 +451,13 @@ export async function runBilibiliCliLogin({
       try {
         await win.loadURL(cfg.index);
       } catch (err) {
-        console.error("加载哔哩哔哩创作中心失败:", err);
-        finish(1, {});
-        return;
+        if (err && err.code === "ERR_ABORTED") {
+          console.warn("忽略哔哩哔哩登录页跳转中的 ERR_ABORTED:", err.message || String(err));
+        } else {
+          console.error("加载哔哩哔哩创作中心失败:", err);
+          finish(1, {});
+          return;
+        }
       }
 
       try {
@@ -499,9 +504,13 @@ export async function runBilibiliCliLogin({
         try {
           await win.loadURL(cfg.index);
         } catch (err) {
-          console.error("清理旧会话后重新加载哔哩哔哩登录页失败:", err);
-          finish(1, {});
-          return;
+          if (err && err.code === "ERR_ABORTED") {
+            console.warn("忽略清理旧会话后登录页跳转中的 ERR_ABORTED:", err.message || String(err));
+          } else {
+            console.error("清理旧会话后重新加载哔哩哔哩登录页失败:", err);
+            finish(1, {});
+            return;
+          }
         }
       }
 
@@ -521,15 +530,20 @@ export async function runBilibiliCliLogin({
         if (saveQrPngPath) {
           console.log("二维码 PNG 写入路径:", saveQrPngPath);
         }
-        qrTimer = setInterval(() => {
-          if (settled || !piePage) return;
-          paintBilibiliLoginQr(piePage, paintOpts).catch(() => {});
-        }, CLI_LOGIN_QR_REFRESH_MS);
-        setTimeout(() => {
-          if (!settled && piePage) {
-            paintBilibiliLoginQr(piePage, paintOpts).catch(() => {});
-          }
-        }, CLI_LOGIN_QR_FIRST_DELAY_MS);
+        let qrPainting = false;
+        const triggerQrPaint = () => {
+          if (settled || !piePage || qrPainting) return;
+          qrPainting = true;
+          paintBilibiliLoginQr(piePage, paintOpts)
+            .catch((e) => {
+              console.error("截取 B站二维码失败:", e && e.message ? e.message : String(e));
+            })
+            .finally(() => {
+              qrPainting = false;
+            });
+        };
+        qrTimer = setInterval(triggerQrPaint, CLI_LOGIN_QR_REFRESH_MS);
+        setTimeout(triggerQrPaint, CLI_LOGIN_QR_FIRST_DELAY_MS);
       } else if (show) {
         console.log("请在浏览器窗口中完成哔哩哔哩登录。partition:", part);
       }
