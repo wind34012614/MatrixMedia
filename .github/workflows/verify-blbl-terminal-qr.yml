@@ -11,7 +11,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 5
     steps:
-      - name: Verify fixed source and run only terminal QR fixtures
+      - name: Verify fixed source and run real synthetic QR fixtures
         shell: bash
         env:
           GH_READ_TOKEN: ${{ github.token }}
@@ -29,9 +29,21 @@ jobs:
           printf 'header = "Authorization: Bearer %s"\n' "$GH_READ_TOKEN" | curl --config - --proto '=https' --fail --silent --show-error --max-time 30 'https://api.github.com/repos/wind34012614/MatrixMedia/git/blobs/9fe378e72c0c017e453b9fd3700a8052b0c1059b' | /usr/bin/python3 -c 'import base64,json,sys; b=json.load(sys.stdin); assert b["encoding"]=="base64"; sys.stdout.buffer.write(base64.b64decode(b["content"]))' > 'src/main/services/cliLogin/blblCliLogin.js'
           mkdir -p 'scripts'
           printf 'header = "Authorization: Bearer %s"\n' "$GH_READ_TOKEN" | curl --config - --proto '=https' --fail --silent --show-error --max-time 30 'https://api.github.com/repos/wind34012614/MatrixMedia/git/blobs/69e214b1310eb9da197934aea6b5825376c26797' | /usr/bin/python3 -c 'import base64,json,sys; b=json.load(sys.stdin); assert b["encoding"]=="base64"; sys.stdout.buffer.write(base64.b64decode(b["content"]))' > 'scripts/test-blbl-terminal-qr.mjs'
-          unset GH_READ_TOKEN
           test "$(git hash-object src/main/services/cliLogin/terminalQrQrcodeTerminal.js)" = 'fe3980aa72be094666564ce7fdb19b42f1d77ce9'
           test "$(git hash-object src/main/services/cliLogin/blblCliLogin.js)" = '9fe378e72c0c017e453b9fd3700a8052b0c1059b'
           test "$(git hash-object scripts/test-blbl-terminal-qr.mjs)" = '69e214b1310eb9da197934aea6b5825376c26797'
           echo 'Verified candidate f2604a47401908a566e48f1d7044de93f4200dd7 and three blobs on mm-runner'
-          env -i PATH=/usr/bin:/bin HOME="$tmp" TMPDIR="$tmp" "$node" scripts/test-blbl-terminal-qr.mjs
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_READ_TOKEN" |
+            curl --config - --proto '=https' --fail --silent --show-error --max-time 30 "https://api.github.com/repos/wind34012614/MatrixMedia/contents/scripts/verify-blbl-real-qr.cjs?ref=$GITHUB_SHA" |
+            /usr/bin/python3 -c 'import base64,json,sys; sys.stdout.buffer.write(base64.b64decode(json.load(sys.stdin)["content"]))' > fixture.cjs
+          unset GH_READ_TOKEN
+          mkdir node_modules
+          curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error --max-time 30 'https://registry.npmmirror.com/jsqr/-/jsqr-1.4.0.tgz' -o 'jsqr.tgz'
+          test "$(openssl dgst -sha512 -binary 'jsqr.tgz' | openssl base64 -A)" = 'dxLob7q65Xg2DvstYkRpkYtmKm2sPJ9oFhrhmudT1dZvNFFTlroai3AWSpLey/w5vMcLBXRgOJsbXpdN9HzU/A=='
+          mkdir 'node_modules/jsqr'
+          tar -xzf 'jsqr.tgz' --strip-components=1 --no-same-owner --no-same-permissions -C 'node_modules/jsqr'
+          curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error --max-time 30 'https://registry.npmmirror.com/qrcode-terminal/-/qrcode-terminal-0.12.0.tgz' -o 'qrcode-terminal.tgz'
+          test "$(openssl dgst -sha512 -binary 'qrcode-terminal.tgz' | openssl base64 -A)" = 'EXtzRZmC+YGmGlDFbXKxQiMZNwCLEO6BANKXG4iCtSIM0yqc/pappSx3RIKr4r0uh5JsBckOXeKrB3Iz7mdQpQ=='
+          mkdir 'node_modules/qrcode-terminal'
+          tar -xzf 'qrcode-terminal.tgz' --strip-components=1 --no-same-owner --no-same-permissions -C 'node_modules/qrcode-terminal'
+          env -i PATH=/usr/bin:/bin HOME="$tmp" TMPDIR="$tmp" "$node" fixture.cjs src/main/services/cliLogin/terminalQrQrcodeTerminal.js
