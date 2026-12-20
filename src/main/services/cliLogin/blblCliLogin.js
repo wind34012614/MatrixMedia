@@ -90,13 +90,13 @@ export async function restoreBilibiliCookies(ses, backupCookies) {
       // 忽略单条恢复失败，尽量恢复其余 Cookie
     }
   }
-  if (typeof ses.cookies.flushStore === "function") {
-    try {
-      await ses.cookies.flushStore();
-    } catch (_) {
-      // 忽略
-    }
+  if (restored !== backupCookies.length) return restored;
+  // Do not report a completed restore until the restored session is durable.
+  if (typeof ses.cookies.flushStore !== "function" || typeof ses.flushStorageData !== "function") {
+    throw new Error("ROLLBACK_PERSISTENCE_UNAVAILABLE");
   }
+  await ses.cookies.flushStore();
+  await ses.flushStorageData();
   return restored;
 }
 
