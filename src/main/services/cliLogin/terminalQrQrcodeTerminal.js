@@ -13,7 +13,7 @@ const { nativeImage } = require("electron");
  * @param {import("electron").NativeImage} image
  * @returns {string | null}
  */
-function tryDecodeQrPayloadFromNativeImage(image) {
+function tryDecodeQrPayloadFromNativeImage(image, { retryBinarized = false } = {}) {
   try {
     const { width, height } = image.getSize();
     if (!width || !height || width < 32 || height < 32) {
@@ -52,7 +52,30 @@ function tryDecodeQrPayloadFromNativeImage(image) {
     const code = jsQR(data, width, height, {
       inversionAttempts: "attemptBoth",
     });
-    return code && code.data ? code.data : null;
+    if (code?.data || !retryBinarized || width > 256 || height > 256) {
+      return code?.data || null;
+    }
+
+    // B 站无留白位图的终端回退。限制输入尺寸，避免大截图放大。
+    const scale = 4;
+    const border = 40;
+    const paddedWidth = width * scale + border * 2;
+    const paddedHeight = height * scale + border * 2;
+    const padded = new Uint8ClampedArray(paddedWidth * paddedHeight * 4).fill(255);
+    for (let y = 0; y < height * scale; y++) {
+      for (let x = 0; x < width * scale; x++) {
+        const src = (Math.floor(y / scale) * width + Math.floor(x / scale)) * 4;
+        const luminance = 0.299 * data[src] + 0.587 * data[src + 1] + 0.114 * data[src + 2];
+        const onWhite = 255 + (luminance - 255) * data[src + 3] / 255;
+        if (onWhite <= 128) {
+          const dst = ((y + border) * paddedWidth + x + border) * 4;
+          padded.fill(0, dst, dst + 3);
+        }
+      }
+    }
+    return jsQR(padded, paddedWidth, paddedHeight, {
+      inversionAttempts: "attemptBoth",
+    })?.data || null;
   } catch (_) {
     return null;
   }

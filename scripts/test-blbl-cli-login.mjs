@@ -139,8 +139,10 @@ function makeBaseMocks(overrides = {}) {
   };
 }
 
+const rollbackOnly = process.argv.includes('--rollback-durability-only');
 let passed = 0;
 const test = async (name, fn) => {
+  if (rollbackOnly && !name.startsWith('rollback durability:')) return;
   await fn();
   passed += 1;
   console.log(`PASS [${passed}] ${name}`);
@@ -359,4 +361,30 @@ await test("post-flush missing session fails closed with exit code 1", async () 
   assert.ok(!logs.some((l) => l.includes("登录成功")));
 });
 
+for (const failure of ["cookie flush", "storage flush", "partial restore"]) {
+  await test(`rollback durability: ${failure} retains recovery backup`, async () => {
+    const m = makeBaseMocks({
+      failFlushAt: failure === "cookie flush" ? 2 : undefined,
+      failFlushStorage: failure === "storage flush",
+      failSet: failure === "partial restore",
+    });
+    const partition = "persist:synthetic-rollback哔哩哔哩";
+    try {
+      const mod = await loadWithMocks(m);
+      const { res: code, logs } = await runSilently(() =>
+        mod.runBilibiliCliLogin({ partition, timeoutMs: 50, show: true, terminalQr: false, force: true })
+      );
+      assert.equal(code, 3);
+      assert.equal(m.calls.clear, 1);
+      assert.equal(m.calls.set, 3);
+      assert.ok(!logs.some((line) => line.includes("登录成功")));
+      const file = mod.getBackupFilePath(partition, path.join(m.tmpUserData, "cli-login-backups"));
+      assert.equal(fs.existsSync(file), true);
+      assert.equal(mod.readCookieBackupFile(file).length, 3);
+    } finally {
+      fs.rmSync(m.tmpUserData, { recursive: true, force: true });
+    }
+  });
+}
+if (rollbackOnly) assert.equal(passed, 3);
 console.log(`ALL PASSED (${passed}/${passed} checks)`);
