@@ -1,0 +1,42 @@
+name: Build Linux Artifact (x64)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux-x64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: "20.15.1"
+
+      - name: Rewrite yarn.lock to official npm registry
+        shell: bash
+        run: sed -i.bak 's|https://registry.npmmirror.com|https://registry.npmjs.org|g' yarn.lock
+
+      - name: Install dependencies
+        env:
+          ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+        run: yarn
+
+      - name: Build Electron app (Linux x64 AppImage & tar.gz)
+        run: yarn build:linux:local
+
+      - name: Upload Linux x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: matrixmedia-linux-x64-artifact
+          retention-days: 14
+          path: |
+            build/MatrixMedia-*-linux-x64.AppImage
+            build/MatrixMedia-*-linux-x64.tar.gz
