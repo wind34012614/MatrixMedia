@@ -29,6 +29,8 @@ import fs from "fs";
 import path from "path";
 import pie from "puppeteer-in-electron";
 import { isCliMode, runCliMain } from "./cli";
+import { getCliSubArgv } from "./cli/detectArgv";
+import { prepareOwnerStage, recordUnverifiedStage } from "./services/ownerStage.js";
 import { startScheduledPublishScheduler } from "./services/scheduledPublish";
 import { startLoginHealthCheck } from "./services/loginHealthCheck";
 import {
@@ -54,6 +56,17 @@ import { reportUsageTelemetry } from "./services/usageTelemetry";
 import { checkForUpdate, downloadLatestUpdate } from "./services/updateChecker";
 
 const cliMode = isCliMode(process.argv);
+const ownerStageSubcommand = getCliSubArgv(process.argv);
+const ownerStageRequested = process.env.MATRIXMEDIA_OWNER_STAGE !== undefined || ownerStageSubcommand?.[0] === "owner-stage-login";
+let ownerStage = null;
+if (ownerStageRequested) {
+  try {
+    ownerStage = prepareOwnerStage(app, process.env.MATRIXMEDIA_OWNER_STAGE || "", ownerStageSubcommand);
+  } catch (_) {
+    console.error("owner stage requires an empty private staging directory");
+    process.exit(2);
+  }
+}
 
 // 确保 dev / cli / 打包后 userData 路径一致（都用 matrix-video）
 // 否则 persist: partition 的 cookie 会存在不同目录，登录状态不共享
@@ -231,6 +244,21 @@ process.on("uncaughtException", (err) => {
 async function startApplication() {
   try {
     await initializeElectronRuntime({ app, pie });
+    if (ownerStage) {
+      const { runDouyinCliLogin } = await import("./services/cliLogin/douyinCliLogin.js");
+      const code = await runDouyinCliLogin({
+        partition: ownerStage.partition, show: false, terminalQr: false,
+        timeoutMs: 180000, saveQrPngPath: ownerStage.qr,
+      });
+      if (code === 0) {
+        const ses = electron.session.fromPartition(ownerStage.partition);
+        await ses.cookies.flushStore();
+        await ses.flushStorageData();
+        recordUnverifiedStage(ownerStage.marker);
+      }
+      app.exit(code);
+      return;
+    }
     // 账号记录「分组新模型」一次性迁移（幂等，失败自动回退历史规则）
     ensureAccountRecordsMigrated();
     // 匿名使用统计（best-effort，不阻塞启动）
