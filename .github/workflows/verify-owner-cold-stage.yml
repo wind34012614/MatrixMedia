@@ -1,0 +1,30 @@
+name: Isolated Matrix owner cold stage
+on:
+  push:
+    branches: ['guoguo/verify-owner-cold-stage']
+    paths: ['.github/workflows/verify-owner-cold-stage.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'wind34012614/MatrixMedia'
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 4
+    steps:
+      - name: Verify fixed source without launching Electron
+        shell: bash
+        env:
+          GH_READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(hostname -s)" = mm-runner
+          root="$(mktemp -d "$RUNNER_TEMP/owner-stage.XXXXXX")"
+          trap 'rm -rf -- "$root"' EXIT
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_READ_TOKEN" |
+            curl --config - --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            --max-time 60 --output "$root/source.tar.gz" 'https://api.github.com/repos/wind34012614/MatrixMedia/tarball/0c2d19da91763cfbc878046158ec90d433bef42a'
+          unset GH_READ_TOKEN
+          tar -xzf "$root/source.tar.gz" --strip-components=1 --no-same-owner --no-same-permissions -C "$root"
+          cd "$root"
+          node --check src/main/index.js
+          node scripts/test-owner-stage.mjs
