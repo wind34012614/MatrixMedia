@@ -138,4 +138,24 @@ const { nativeImageToBlockLines, nativeImageToHalfBlockLines } = require(blocksB
   assert.ok(lines.some(line => /[\u2580\u2584\u2588]/.test(line)));
 })();
 
+(() => {
+  const r = parseLoginArgs(["-p", "blbl", "--phone", "郭生一"]);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.value.platform, "哔哩哔哩");
+  assert.strictEqual(r.value.partition, "persist:郭生一哔哩哔哩");
+  assert.strictEqual(r.value.show, false);
+  assert.strictEqual(r.value.terminalQr, true);
+})();
+
+(() => {
+  const r = parseLoginArgs(["-p", "bilibili", "--phone", "1", "--puppeteer-headless"]);
+  assert.strictEqual(r.ok, false);
+})();
+
+(() => {
+  const r = parseLoginArgs(["-p", "blbl", "--phone", "1", "--save-qr-png", "/tmp/blbl-qr.png"]);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.value.saveQrPng, "/tmp/blbl-qr.png");
+})();
+
 console.log("test:cli-login 全部通过");
