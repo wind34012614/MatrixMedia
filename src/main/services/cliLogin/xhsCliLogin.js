@@ -147,8 +147,33 @@ export function removeCookieBackupFile(backupPath) {
   }
 }
 
+export const XHS_SWITCH_TO_QR_SCRIPT = `(function () {
+  var qrImg = document.querySelector('img.css-1lhmg90');
+  if (qrImg) {
+    var qrRect = qrImg.getBoundingClientRect();
+    if (qrRect && qrRect.width >= 100 && qrRect.height >= 100 && qrRect.bottom > 0 && qrRect.right > 0) {
+      return { switched: false, reason: 'already_qr' };
+    }
+  }
+  var bodyText = (document.body && document.body.innerText) || '';
+  if (bodyText.indexOf('APP扫一扫登录') >= 0) {
+    return { switched: false, reason: 'already_qr_text' };
+  }
+  var toggle = document.querySelector('img.css-wemwzq');
+  if (!toggle) {
+    return { switched: false, reason: 'no_toggle' };
+  }
+  var tr = toggle.getBoundingClientRect();
+  if (!tr || tr.width <= 0 || tr.height <= 0 || tr.bottom <= 0 || tr.right <= 0) {
+    return { switched: false, reason: 'toggle_hidden' };
+  }
+  toggle.click();
+  return { switched: true, reason: 'clicked_toggle' };
+})()`;
+
 export const XHS_QR_CAPTURE_SCRIPT = `(function () {
   var selectors = [
+    'img.css-1lhmg90',
     'img[alt="二维码"]',
     'img[alt*="二维码"]',
     '.qrcode-img img',
@@ -166,25 +191,47 @@ export const XHS_QR_CAPTURE_SCRIPT = `(function () {
     var comma = String(src).indexOf(',');
     return comma >= 0 ? String(src).slice(comma + 1) : null;
   }
-  function isVisibleRect(r) {
-    return r && r.width >= 80 && r.height >= 80 && r.bottom > 0 && r.right > 0;
+  function isExcludedToggle(el) {
+    if (!el) return true;
+    var cls = typeof el.className === 'string' ? el.className : '';
+    if (cls.indexOf('css-wemwzq') >= 0) return true;
+    if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('css-wemwzq')) return true;
+    if (typeof el.matches === 'function') {
+      try {
+        if (el.matches('.css-wemwzq')) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+  function isVisibleQrRect(r) {
+    return r && r.width >= 100 && r.height >= 100 && r.bottom > 0 && r.right > 0;
+  }
+  function queryAllSafe(sel) {
+    if (typeof document.querySelectorAll === 'function') {
+      return document.querySelectorAll(sel) || [];
+    }
+    var single = document.querySelector(sel);
+    return single ? [single] : [];
   }
   for (var i = 0; i < selectors.length; i++) {
-    var img = document.querySelector(selectors[i]);
-    if (!img) continue;
-    var r = img.getBoundingClientRect();
-    if (!isVisibleRect(r)) continue;
-    var b64 = toBase64Data(img.currentSrc || img.src);
-    if (b64) {
-      return { kind: 'dataUrl', base64: b64 };
+    var imgs = queryAllSafe(selectors[i]);
+    for (var k = 0; k < imgs.length; k++) {
+      var img = imgs[k];
+      if (!img || isExcludedToggle(img)) continue;
+      var r = img.getBoundingClientRect();
+      if (!isVisibleQrRect(r)) continue;
+      var b64 = toBase64Data(img.currentSrc || img.src);
+      if (b64) {
+        return { kind: 'dataUrl', base64: b64 };
+      }
+      return {
+        kind: 'rect',
+        x: Math.max(0, Math.floor(r.left) - 12),
+        y: Math.max(0, Math.floor(r.top) - 12),
+        width: Math.ceil(r.width) + 24,
+        height: Math.ceil(r.height) + 24
+      };
     }
-    return {
-      kind: 'rect',
-      x: Math.max(0, Math.floor(r.left) - 12),
-      y: Math.max(0, Math.floor(r.top) - 12),
-      width: Math.ceil(r.width) + 24,
-      height: Math.ceil(r.height) + 24
-    };
   }
   var canvasSelectors = [
     '.qrcode-img canvas',
@@ -195,21 +242,24 @@ export const XHS_QR_CAPTURE_SCRIPT = `(function () {
     'canvas'
   ];
   for (var j = 0; j < canvasSelectors.length; j++) {
-    var cv = document.querySelector(canvasSelectors[j]);
-    if (!cv) continue;
-    var cr = cv.getBoundingClientRect();
-    if (!isVisibleRect(cr)) continue;
-    try {
-      var cb64 = toBase64Data(cv.toDataURL('image/png'));
-      if (cb64) return { kind: 'dataUrl', base64: cb64 };
-    } catch (_) {}
-    return {
-      kind: 'rect',
-      x: Math.max(0, Math.floor(cr.left) - 12),
-      y: Math.max(0, Math.floor(cr.top) - 12),
-      width: Math.ceil(cr.width) + 24,
-      height: Math.ceil(cr.height) + 24
-    };
+    var cvs = queryAllSafe(canvasSelectors[j]);
+    for (var m = 0; m < cvs.length; m++) {
+      var cv = cvs[m];
+      if (!cv || isExcludedToggle(cv)) continue;
+      var cr = cv.getBoundingClientRect();
+      if (!isVisibleQrRect(cr)) continue;
+      try {
+        var cb64 = toBase64Data(cv.toDataURL('image/png'));
+        if (cb64) return { kind: 'dataUrl', base64: cb64 };
+      } catch (_) {}
+      return {
+        kind: 'rect',
+        x: Math.max(0, Math.floor(cr.left) - 12),
+        y: Math.max(0, Math.floor(cr.top) - 12),
+        width: Math.ceil(cr.width) + 24,
+        height: Math.ceil(cr.height) + 24
+      };
+    }
   }
   return { kind: 'none' };
 })()`;
@@ -243,6 +293,15 @@ async function writeXhsQrToStdout(image, partitionLabel) {
 }
 
 async function paintXhsLoginQr(page, { partitionLabel, saveQrPngPath }) {
+  try {
+    const sw = await page.evaluate(XHS_SWITCH_TO_QR_SCRIPT);
+    if (sw && sw.switched) {
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  } catch (_) {
+    // 切换按钮不存在或页面跳转中，继续尝试直接抓码
+  }
+
   let probe = { kind: "none" };
   try {
     probe = (await page.evaluate(XHS_QR_CAPTURE_SCRIPT)) || { kind: "none" };

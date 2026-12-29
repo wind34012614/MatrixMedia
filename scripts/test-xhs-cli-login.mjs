@@ -239,34 +239,90 @@ await test("hasXhsSession validates all required non-expired cookies", async () 
   assert.equal(await mod3.hasXhsSession("persist:s3小红书"), false);
 });
 
-// 3) QR capture script structure & selector coverage
-await test("XHS_QR_CAPTURE_SCRIPT is valid JS and matches img/canvas QR selectors", async () => {
+// 3) QR capture script structure, real selector priority & toggle exclusion
+await test("XHS_QR_CAPTURE_SCRIPT prioritizes img.css-1lhmg90 and excludes 64x64 img.css-wemwzq", async () => {
   const m = makeBaseMocks();
   const mod = await loadWithMocks(m);
   assert.equal(typeof mod.XHS_QR_CAPTURE_SCRIPT, "string");
-  assert.ok(mod.XHS_QR_CAPTURE_SCRIPT.includes("img[alt="));
-  assert.ok(mod.XHS_QR_CAPTURE_SCRIPT.includes("qrcode"));
+  assert.equal(typeof mod.XHS_SWITCH_TO_QR_SCRIPT, "string");
+  assert.ok(mod.XHS_QR_CAPTURE_SCRIPT.indexOf("img.css-1lhmg90") < mod.XHS_QR_CAPTURE_SCRIPT.indexOf('img[alt="二维码"]'));
+  assert.ok(mod.XHS_QR_CAPTURE_SCRIPT.includes("css-wemwzq"));
   assert.ok(mod.XHS_QR_CAPTURE_SCRIPT.includes("canvas"));
+  assert.ok(mod.XHS_SWITCH_TO_QR_SCRIPT.includes("APP扫一扫登录"));
+  assert.ok(mod.XHS_SWITCH_TO_QR_SCRIPT.includes("img.css-wemwzq"));
+  assert.ok(mod.XHS_SWITCH_TO_QR_SCRIPT.includes("img.css-1lhmg90"));
 
-  // Run script against a fake DOM with a data URL img
-  const fakeDocDataUrl = {
+  const toggleEl = {
+    className: "css-wemwzq",
+    currentSrc: "data:image/png;base64,dG9nZ2xl",
+    getBoundingClientRect: () => ({ left: 10, top: 10, width: 64, height: 64, right: 74, bottom: 74 }),
+  };
+  const largeToggleEl = {
+    className: "css-wemwzq",
+    currentSrc: "data:image/png;base64,bGFyZ2UtdG9nZ2xl",
+    getBoundingClientRect: () => ({ left: 10, top: 10, width: 120, height: 120, right: 130, bottom: 130 }),
+  };
+  const realQrEl = {
+    className: "css-1lhmg90",
+    currentSrc: "data:image/png;base64,cmVhbC1xcg==",
+    getBoundingClientRect: () => ({ left: 100, top: 120, width: 160, height: 160, right: 260, bottom: 280 }),
+  };
+
+  // Only 64x64 toggle exists (phone login view) -> must return none
+  const onlyToggleDoc = {
+    querySelectorAll(sel) {
+      if (sel === 'img[src^="data:image/"]') return [toggleEl, largeToggleEl];
+      return [];
+    },
+  };
+  assert.equal(vm.runInNewContext(mod.XHS_QR_CAPTURE_SCRIPT, { document: onlyToggleDoc }).kind, "none");
+
+  // Both toggle and real 160x160 QR exist -> must capture real QR
+  const bothDoc = {
+    querySelectorAll(sel) {
+      if (sel === "img.css-1lhmg90") return [realQrEl];
+      if (sel === 'img[src^="data:image/"]') return [toggleEl, realQrEl];
+      return [];
+    },
+  };
+  const rReal = vm.runInNewContext(mod.XHS_QR_CAPTURE_SCRIPT, { document: bothDoc });
+  assert.equal(rReal.kind, "dataUrl");
+  assert.equal(rReal.base64, "cmVhbC1xcg==");
+
+  // Empty DOM -> none
+  const rEmpty = vm.runInNewContext(mod.XHS_QR_CAPTURE_SCRIPT, { document: { querySelector: () => null, querySelectorAll: () => [] } });
+  assert.equal(rEmpty.kind, "none");
+
+  // Switch script clicks toggle when on phone-login view
+  let clicked = 0;
+  const phoneDoc = {
+    body: { innerText: "手机号登录" },
     querySelector(sel) {
-      if (sel === ".qrcode-img img") {
+      if (sel === "img.css-wemwzq") {
         return {
-          currentSrc: "data:image/png;base64,ZmFrZS1xcg==",
-          getBoundingClientRect: () => ({ left: 10, top: 20, width: 160, height: 160, right: 170, bottom: 180 }),
+          getBoundingClientRect: () => ({ left: 10, top: 10, width: 64, height: 64, right: 74, bottom: 74 }),
+          click() { clicked += 1; },
         };
       }
       return null;
     },
   };
-  const r1 = vm.runInNewContext(mod.XHS_QR_CAPTURE_SCRIPT, { document: fakeDocDataUrl });
-  assert.equal(r1.kind, "dataUrl");
-  assert.equal(r1.base64, "ZmFrZS1xcg==");
+  const sw1 = vm.runInNewContext(mod.XHS_SWITCH_TO_QR_SCRIPT, { document: phoneDoc });
+  assert.equal(sw1.switched, true);
+  assert.equal(clicked, 1);
 
-  // Run script against an empty DOM
-  const r2 = vm.runInNewContext(mod.XHS_QR_CAPTURE_SCRIPT, { document: { querySelector: () => null } });
-  assert.equal(r2.kind, "none");
+  // Switch script does NOT click when QR view is already active
+  const qrDoc = {
+    body: { innerText: "APP扫一扫登录" },
+    querySelector(sel) {
+      if (sel === "img.css-1lhmg90") return realQrEl;
+      if (sel === "img.css-wemwzq") return { getBoundingClientRect: () => ({ width: 64, height: 64, right: 74, bottom: 74 }), click() { clicked += 1; } };
+      return null;
+    },
+  };
+  const sw2 = vm.runInNewContext(mod.XHS_SWITCH_TO_QR_SCRIPT, { document: qrDoc });
+  assert.equal(sw2.switched, false);
+  assert.equal(clicked, 1);
 });
 
 // 4) isAbortedNavigationError helper
