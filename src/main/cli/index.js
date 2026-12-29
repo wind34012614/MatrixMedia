@@ -47,6 +47,7 @@ import { runDouyinCliLogin } from "../services/cliLogin/douyinCliLogin";
 import { runSphCliLogin } from "../services/cliLogin/sphCliLogin";
 import { runSphChromeLogin } from "../services/cliLogin/sphChromeLogin";
 import { runBilibiliCliLogin } from "../services/cliLogin/blblCliLogin";
+import { runXhsCliLogin } from "../services/cliLogin/xhsCliLogin";
 import { runSingleFilePublish } from "../services/publishVideo";
 import { changeData } from "../server/utils";
 import { createScheduledRecord } from "../services/scheduledPublish";
@@ -109,7 +110,7 @@ function parseXlsxRows(xlsxPath) {
   const rows = xlsx.utils.sheet_to_json(sheet, { defval: "" });
   const cleanCell = (val) =>
     String(val || "")
-      .replace(/[﻿​‌‍ ]/g, "")
+      .replace(/[\ufeff\u200b\u200c\u200d ]/g, "")
       .replace(/[\n\t]/g, "")
       .trim();
   return rows
@@ -170,7 +171,7 @@ function parseXlsxRows(xlsxPath) {
 function resolveFileInDir(dirPath, fileName) {
   const norm = (s) =>
     String(s || "")
-      .replace(/[﻿​‌‍ ]/g, "")
+      .replace(/[\ufeff\u200b\u200c\u200d ]/g, "")
       .replace(/[\n\t]/g, "")
       .trim()
       .toLowerCase();
@@ -528,6 +529,9 @@ export async function runCliMain(argv = process.argv) {
       }
       if (v.platform === "哔哩哔哩") {
         return await runBilibiliCliLogin(loginOpts);
+      }
+      if (v.platform === "小红书") {
+        return await runXhsCliLogin(loginOpts);
       }
       return await runDouyinCliLogin(loginOpts);
     } catch (e) {
