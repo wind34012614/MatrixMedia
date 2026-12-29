@@ -158,4 +158,24 @@ const { nativeImageToBlockLines, nativeImageToHalfBlockLines } = require(blocksB
   assert.strictEqual(r.value.saveQrPng, "/tmp/blbl-qr.png");
 })();
 
+(() => {
+  const r = parseLoginArgs(["-p", "xhs", "--phone", "acct1"]);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.value.platform, "小红书");
+  assert.strictEqual(r.value.partition, "persist:acct1小红书");
+  assert.strictEqual(r.value.show, false);
+  assert.strictEqual(r.value.terminalQr, true);
+})();
+
+(() => {
+  const r = parseLoginArgs(["-p", "xiaohongshu", "--phone", "1", "--puppeteer-headless"]);
+  assert.strictEqual(r.ok, false);
+})();
+
+(() => {
+  const r = parseLoginArgs(["-p", "小红书", "--phone", "1", "--save-qr-png", "/tmp/xhs-qr.png"]);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.value.saveQrPng, "/tmp/xhs-qr.png");
+})();
+
 console.log("test:cli-login 全部通过");
