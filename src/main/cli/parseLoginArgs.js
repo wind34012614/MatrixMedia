@@ -10,11 +10,14 @@ const PLATFORM_ALIASES = {
   视频号: '视频号',
   blbl: '哔哩哔哩',
   bilibili: '哔哩哔哩',
-  哔哩哔哩: '哔哩哔哩'
+  哔哩哔哩: '哔哩哔哩',
+  xhs: '小红书',
+  xiaohongshu: '小红书',
+  小红书: '小红书'
 }
 
-/** 当前支持抖音、视频号、哔哩哔哩扫码登录 */
-const SUPPORTED_LOGIN = ['抖音', '视频号', '哔哩哔哩']
+/** 当前支持抖音、视频号、哔哩哔哩、小红书扫码登录 */
+const SUPPORTED_LOGIN = ['抖音', '视频号', '哔哩哔哩', '小红书']
 
 /**
  * 解析 `cli login` 后的 argv（不含子命令名 login）
@@ -76,7 +79,7 @@ export function parseLoginArgs(subArgv) {
   if (!out.platform) {
     return {
       ok: false,
-      error: '缺少 --platform（或 -p），支持 dy / 抖音、sph / 视频号、blbl / 哔哩哔哩'
+      error: '缺少 --platform（或 -p），支持 dy / 抖音、sph / 视频号、blbl / 哔哩哔哩、xhs / 小红书'
     }
   }
   const raw = String(out.platform).trim()
@@ -85,7 +88,7 @@ export function parseLoginArgs(subArgv) {
   if (!SUPPORTED_LOGIN.includes(pt)) {
     return {
       ok: false,
-      error: `cli login 当前支持抖音、视频号和哔哩哔哩，收到: ${out.platform}。其它平台请先用 GUI 登录或后续再扩展。`
+      error: `cli login 当前支持抖音、视频号、哔哩哔哩和小红书，收到: ${out.platform}。其它平台请先用 GUI 登录或后续再扩展。`
     }
   }
   out.platform = pt
@@ -125,11 +128,11 @@ export function parseLoginArgs(subArgv) {
           'CLI 模式不打开浏览器登录窗口。请保留默认终端二维码（勿加 --no-terminal-qr），或使用 --puppeteer-headless。'
       }
     }
-  } else if (out.platform === '视频号' || out.platform === '哔哩哔哩') {
+  } else if (out.platform === '视频号' || out.platform === '哔哩哔哩' || out.platform === '小红书') {
     return {
       ok: false,
       error:
-        '视频号和哔哩哔哩暂不支持 --puppeteer-headless 模式，请使用默认终端二维码或 --save-qr-png 方式登录。'
+        '视频号、哔哩哔哩和小红书暂不支持 --puppeteer-headless 模式，请使用默认终端二维码或 --save-qr-png 方式登录。'
     }
   } else if (!out.terminalQr && !out.saveQrPng) {
     return {
@@ -158,7 +161,7 @@ export function loginHelpText() {
 系统 Chrome 使用独立账号目录，鉴权通过后同步到同一 partition；不会读取日常 Chrome 的登录态。
 
 选项:
-  -p, --platform <id>   支持 dy / 抖音、sph / 视频号、blbl / bilibili / 哔哩哔哩
+  -p, --platform <id>   支持 dy / 抖音、sph / 视频号、blbl / bilibili / 哔哩哔哩、xhs / xiaohongshu / 小红书
       --phone <id>      账号手机号（与 GUI 一致，与 --partition 二选一）
       --partition <p>   完整 partition，如 persist:13800138000抖音
       --browser <name>   electron（默认）或 chrome（仅视频号，显示本机 Chrome 登录窗口）
